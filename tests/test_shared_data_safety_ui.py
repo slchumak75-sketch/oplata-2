@@ -251,7 +251,8 @@ def test_report_respects_manager_read_only_even_after_role_change(qt_app, store)
     assert store.path.read_bytes() == before
 
     window.apply_current_user(admin)
-    assert "двойной клик" in dialog.hint_label.text()
+    assert "наведите указатель" in dialog.hint_label.text()
+    dialog._unlock_changes = True
     assert vat_cell().flags() & Qt.ItemFlag.ItemIsEditable
     vat_cell().setText("77,00")
     qt_app.processEvents()
@@ -326,6 +327,7 @@ def test_pending_report_cell_is_saved_to_original_base_before_switch(qt_app, sto
     window.summary_view.report_button.click()
     qt_app.processEvents()
     dialog = window.summary_view.report_dialog
+    dialog._unlock_changes = True  # Доступ к закрытому кварталу дан пользователем.
     table = dialog.table
     row = next(
         row for row in range(table.rowCount())

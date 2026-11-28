@@ -5,14 +5,13 @@
 выделены затраты, справочно указан НДС 0/20/25).
 
 Считает ``report.organization_report``, здесь — только показ и ввод.
-Четыре строки приходят из бухгалтерии и вводятся прямо в клетку
-(двойной клик или Enter на клетке): «НДС Реализация (Накладные)»,
+Четыре строки приходят из бухгалтерии и вводятся при наведении на клетку: «НДС Реализация (Накладные)»,
 «Товары реализация без НДС», «Входящий НДС», «Себестоимость реализация
 без НДС». Введённое сразу сохраняется в данные и пересчитывает таблицу.
 Выгрузки и печати нет — по просьбе пользователя это только окно.
 
 Столбцы — как в файле: название, справочная ставка НДС, четыре квартала
-и «Итого». Строки затрат — жёлтые, как в файле.
+и «Итого». Дополнительные строки затрат сохраняются отдельно от оплат.
 """
 
 from __future__ import annotations
@@ -26,6 +25,8 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
+    QMessageBox,
     QLabel,
     QPushButton,
     QSpinBox,
@@ -89,6 +90,9 @@ class OrganizationReportDialog(QDialog):
         self.store = store
         self.on_date = on_date
         self.read_only = read_only
+        self._unlock_changes = False
+        self._hover_open = False
+        self._last_hover = None
         # Базу показываем в заголовке: цифры считаются по активной базе.
         self.base_title = BASE_TITLES.get(store.base_key, "")
         self.setWindowTitle(
@@ -118,6 +122,14 @@ class OrganizationReportDialog(QDialog):
         this_year.clicked.connect(self.go_this_year)
         bar.addWidget(this_year)
         bar.addStretch(1)
+        self.add_expense_button = QPushButton("Добавить строку затрат")
+        self.add_expense_button.clicked.connect(self._add_expense)
+        bar.addWidget(self.add_expense_button)
+        self.unlock_button = QPushButton("Внести изменения")
+        self.unlock_button.clicked.connect(self._unlock_report)
+        self.unlock_button.setEnabled(not read_only)
+        self.add_expense_button.setEnabled(not read_only)
+        bar.addWidget(self.unlock_button)
         root.addLayout(bar)
 
         self.period_label = QLabel("")
@@ -128,6 +140,10 @@ class OrganizationReportDialog(QDialog):
         self.headers = list(COLUMN_TITLES)
         self.table = QTableWidget(0, len(self.headers))
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setMouseTracking(True)
+        self.table.viewport().setMouseTracking(True)
+        self.table.cellEntered.connect(self._hover_cell)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setHorizontalHeaderLabels(self.headers)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -158,8 +174,94 @@ class OrganizationReportDialog(QDialog):
         # Пустой текст в клетке — «не заполнено», а не ошибка ввода:
         # проверяем только при уходе из клетки.
         self.table.itemChanged.connect(self._on_item_changed)
-        self.year_spin.valueChanged.connect(lambda *_: self.refresh())
+        self.year_spin.valueChanged.connect(self._year_changed)
         self.refresh()
+
+    def _year_changed(self, *_args) -> None:
+        self._unlock_changes = False
+        self._last_hover = None
+        self.refresh()
+
+    def _locked(self, quarter: int) -> bool:
+        # С 21-го числа месяца после окончания квартала требуется разрешение.
+        year = self.current_year()
+        month = 3 * (quarter + 1) + 1
+        if month == 13:
+            year, month = year + 1, 1
+        return date.today() > date(year, month, 20) and not self._unlock_changes
+
+    def _unlock_report(self) -> None:
+        if self.read_only:
+            return
+        if QMessageBox.question(self, "Внести изменения",
+                "Разрешить изменения закрытых кварталов в отчёте до смены года или закрытия окна?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self._unlock_changes = True
+            self._last_hover = None
+
+    def _add_expense(self) -> None:
+        if self.read_only:
+            return
+        selected_data, selected_year = self.store.data, self.current_year()
+        before = selected_data.to_dict()
+        name, ok = QInputDialog.getText(self, "Новая строка затрат", "Наименование:")
+        name = name.strip()
+        if (not ok or not name or self.read_only or self.store.data is not selected_data
+                or self.current_year() != selected_year or self.store.data.to_dict() != before):
+            return
+        key = "report_expense:" + name
+        rows = self.store.data.org_report.years.setdefault(str(self.current_year()), {})
+        if key in rows or any(row.title.casefold() == name.casefold() for row in self.report().rows):
+            QMessageBox.warning(self, "Новая строка затрат", "Строка с таким названием уже есть.")
+            return
+        rows[key] = ["", "", "", ""]
+        self.store.save()
+        self.refresh()
+
+    def _hover_cell(self, row: int, column: int) -> None:
+        target = (row, column)
+        if self._hover_open or target == self._last_hover:
+            return
+        self._last_hover = target
+        if self.read_only or not COL_FIRST_QUARTER <= column < COL_TOTAL:
+            return
+        lines = self.report().rows
+        if not 0 <= row < len(lines) or not (lines[row].manual or lines[row].expense):
+            return
+        if self._locked(column - COL_FIRST_QUARTER):
+            QMessageBox.information(self, "Квартал закрыт",
+                                    "Чтобы изменить данные, нажмите «Внести изменения».")
+            return
+        item = self.table.item(row, column)
+        if item is None:
+            return
+        selected_year = self.current_year()
+        selected_data = self.store.data
+        before = selected_data.to_dict()
+        selected_key = lines[row].key
+        self._hover_open = True
+        try:
+            value, ok = QInputDialog.getText(self, "Введите сумму", lines[row].title,
+                                             text=item.text())
+            if (ok and not self.read_only and self.store.data is selected_data
+                    and self.store.data.to_dict() == before
+                    and self.current_year() == selected_year
+                    and row < len(self.report().rows) and self.report().rows[row].key == selected_key
+                    and not self._locked(column - COL_FIRST_QUARTER)):
+                item = self.table.item(row, column)
+                if item is None:
+                    return
+                # Даже если сумма визуально не изменилась, явный ввод
+                # сохраняет её как ручное значение.
+                self.table.blockSignals(True)
+                try:
+                    item.setText(value.strip())
+                finally:
+                    self.table.blockSignals(False)
+                self._on_item_changed(item)
+        finally:
+            self._hover_open = False
 
     # ------------------------------------------------------------------ вид
     def _setup_columns(self) -> None:
@@ -276,13 +378,18 @@ class OrganizationReportDialog(QDialog):
         return (
             "Строки «НДС Реализация (Накладные)», «Товары реализация без "
             "НДС», «Входящий НДС» и «Себестоимость реализация без НДС» "
-            "заполняются из бухгалтерии — двойной клик по клетке."
+            "заполняются из бухгалтерии — наведите указатель на ячейку. "
+            "Закрытые кварталы доступны после кнопки «Внести изменения»."
         )
 
     def set_read_only(self, read_only: bool) -> None:
         """Сразу применить права, в том числе к уже открытому отчёту."""
         if self.read_only != read_only:
             self.read_only = read_only
+            if read_only:
+                self._unlock_changes = False
+            self.add_expense_button.setEnabled(not read_only)
+            self.unlock_button.setEnabled(not read_only)
             self.hint_label.setText(self._access_hint())
             self.refresh()
 
@@ -437,7 +544,7 @@ class OrganizationReportDialog(QDialog):
         self._updating = getattr(self, "_updating", False)
         if self._updating:
             return
-        if self.read_only:
+        if self.read_only or (COL_FIRST_QUARTER <= item.column() < COL_TOTAL and self._locked(item.column() - COL_FIRST_QUARTER)):
             # На случай программного изменения ячейки или смены роли,
             # пока открыт редактор: никаких записей без права ввода.
             self.refresh()

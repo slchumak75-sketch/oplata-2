@@ -158,9 +158,11 @@ class DataView(QWidget):
         on_edit_fields: Callable[[bool], str] | None = None,
         on_open_updates: Callable[[], None] | None = None,
         on_test_computer_changed: Callable[[], None] | None = None,
+        on_clear_database: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent)
         self.store = store
+        self.on_clear_database = on_clear_database
         self.on_calendar_saved = on_calendar_saved
         # v0.87.0: плашка «Обновления» — окно обновления из «Конфигурации»
         # (там же кнопки раздачи, которые видны только тестовому
@@ -483,76 +485,11 @@ class DataView(QWidget):
             return AppData()
 
     def _clear_database(self) -> None:
-        """Полностью очистить базу: выгрузка в Excel + подтверждение.
-
-        Стираются поставщики, покупатели, операции, поступления
-        наличными/по картам, прочие виды оплат, отметки календаря и
-        перенос остатков на 1 января. Пользователи и права лежат в
-        отдельном файле (users.json) и не трогаются. Перед стиранием
-        обе базы сами выгружаются в Excel и делается копия data.json
-        (v0.23.1).
-        """
-
-        data = self.store.data
-        folder_text = str(self.backup_dir())
-        answer = QMessageBox.warning(
-            self,
-            "Очистить базу",
-            "Будут удалены ВСЕ данные этой базы:\n"
-            f"поставщиков: {len(data.suppliers)} · "
-            f"покупателей: {len(data.customers)} · "
-            f"операций: {len(data.operations)} · "
-            f"поступлений: {len(data.cash_receipts)} · "
-            f"прочих оплат: {len(data.other_payments)} · "
-            f"отметок календаря: {len(data.day_overrides)}.\n\n"
-            "Перед очисткой базы будут выгружены в Excel и сохранена "
-            f"копия data.json в папку:\n{folder_text}\n\n"
-            "Действие необратимо.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            self._update_admin_stats("Очистка отменена")
-            return
-
-        folder = self.backup_dir()
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-        except OSError as error:
-            QMessageBox.warning(
-                self,
-                "Очистить базу",
-                f"Не удалось создать папку для копий:\n{folder}\n{error}\n\n"
-                "Очистка отменена.",
-            )
-            self._update_admin_stats("Очистка отменена: нет папки для копий")
-            return
-
-        exported = self._export_before_clear(folder)
-        if exported is None:  # выгрузить не удалось — базу не трогаем
-            self._update_admin_stats("Очистка отменена: нет выгрузки в Excel")
-            return
-        backup = self._make_backup(folder)  # копия data.json, до стирания
-        if backup is None:
-            self._update_admin_stats("Очистка отменена: нет копии data.json")
-            return
-
-        data.suppliers = []
-        data.customers = []
-        data.operations = []
-        data.cash_receipts = []
-        data.other_payments = []
-        data.day_overrides = {}
-        data.year_start = YearStart()
-        self._pending_overrides = {}
-        self.store.save()
-        self.refresh()
-        self._update_admin_stats(
-            "База очищена. Выгрузка в Excel и копия data.json — в папке "
-            f"«{self.BACKUP_DIR_NAME}» в Загрузках ({exported.name})."
-        )
-        if self.on_calendar_saved is not None:
-            self.on_calendar_saved()
+        """Единая защищённая очистка главного окна."""
+        if self.on_clear_database is not None:
+            self.on_clear_database()
+        else:
+            QMessageBox.warning(self, "Очистить базу", "Очистка доступна только из главного окна.")
 
     def _update_admin_stats(self, message: str = "") -> None:
         data = self.store.data

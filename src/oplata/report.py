@@ -181,6 +181,8 @@ class ExpenseRow:
         ZERO, ZERO, ZERO, ZERO,
     )
 
+    key: str = ""
+
     @property
     def total(self) -> Decimal:
         return sum(self.quarters, ZERO)
@@ -236,6 +238,16 @@ def expense_rows(
                 from_payments=tuple(row.quarters),  # type: ignore[arg-type]
             )
         )
+    # Дополнительные строки принадлежат только отчёту, не таблице оплат.
+    for key in manual.years.get(str(year), {}):
+        if not key.startswith("report_expense:"):
+            continue
+        name = key.removeprefix("report_expense:")
+        if not name:
+            continue
+        quarters = tuple(_money(manual.quarter(year, key, i)) for i in range(4))
+        result.append(ExpenseRow(name=name, note="", vat_rate="", quarters=quarters,
+                                 manual_quarters=tuple(range(4)), key=key))
     return result
 
 
@@ -406,7 +418,7 @@ def organization_report(
     for expense in expenses:
         rows.append(
             ReportRow(
-                key=expense_key(expense.name),
+                key=expense.key or expense_key(expense.name),
                 title=expense.name,
                 quarters=expense.quarters,
                 total=expense.total,

@@ -74,3 +74,19 @@ def test_card_defaults_to_new_item(qt_app, tmp_path, kind):
     assert dialog.combo.currentText() == NEW_ITEM_LABEL
     assert dialog.name_edit.text() == ""
     dialog.close()
+
+@pytest.mark.parametrize("kind, attr", [("supplier", "suppliers"), ("customer", "customers")])
+def test_save_keeps_card_open_and_selects_created_item(qt_app, tmp_path, kind, attr):
+    store = DataStore(tmp_path / "data.json")
+    setattr(store.data, attr, [])
+    dialog = CounterpartyCardDialog(store, kind)
+    dialog.show()
+    dialog.name_edit.setText("Тестовая карточка")
+    dialog._save_and_close()
+    assert dialog.isVisible()
+    assert dialog.combo.currentData() == getattr(store.data, attr)[0].id
+    dialog.name_edit.setText("Новое название")
+    dialog._save_and_close()
+    assert len(getattr(store.data, attr)) == 1
+    assert getattr(store.data, attr)[0].name == "Новое название"
+    dialog.close()

@@ -3940,74 +3940,12 @@ def test_amount_font_is_chosen_to_fit_day_column(qt_app, store):
     window.close()
 
 
-def test_clear_database_confirms_and_exports(qt_app, store, monkeypatch, tmp_path):
-    """v0.23.1: «Очистить базу» — подтверждение, копии в «Загрузки»."""
-
-    from pathlib import Path
-
-    from PySide6.QtCore import QStandardPaths
-    from PySide6.QtWidgets import QMessageBox
-
-    from oplata.models import Operation
+def test_clear_database_delegates_to_protected_handler(qt_app, store):
     from oplata.views.data_view import DataView
-
-    view = DataView(store, on_calendar_saved=lambda: None)
-    # Настоящий путь — внутри папки «Загрузки» системной учётной записи.
-    # v0.79.0: переменная окружения OPLATA_DOWNLOADS_DIR переопределяет
-    # «Загрузки» (тестам она нужна, чтобы копии не шли на машину),
-    # поэтому настоящий путь смотрим без неё.
-    assert DataView.BACKUP_DIR_NAME == "База поставщики оплата"
-    monkeypatch.delenv("OPLATA_DOWNLOADS_DIR", raising=False)
-    real_dir = view.backup_dir()
-    downloads = QStandardPaths.writableLocation(
-        QStandardPaths.StandardLocation.DownloadLocation
-    )
-    assert real_dir.name == "База поставщики оплата"
-    assert not downloads or real_dir.parent == Path(downloads)
-    # Дальше копии ищем в подменённой папке: путь к «Загрузкам» на
-    # машине сборки другой, а проверять надо сам факт копий.
-    backup_dir = tmp_path / "Загрузки" / "База поставщики оплата"
-    monkeypatch.setattr(DataView, "backup_dir", lambda self: backup_dir)
-
-    supplier = next(s for s in store.data.suppliers if s.name == "ггг")
-    store.data.operations.append(
-        Operation(kind="Приход", counterparty_id=supplier.id)
-    )
-    store.save()
-
-    # «Нет» — база цела, копий нет.
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        staticmethod(lambda *args, **kwargs: QMessageBox.StandardButton.No),
-    )
+    calls = []
+    view = DataView(store, on_clear_database=lambda: calls.append(True))
     view._clear_database()
-    assert store.data.suppliers and store.data.operations
-    assert not backup_dir.exists()
-
-    # «Да» — выгрузка в Excel и копия data.json лежат в папке Загрузок,
-    # база пуста.
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        staticmethod(lambda *args, **kwargs: QMessageBox.StandardButton.Yes),
-    )
-    view._clear_database()
-    assert list(backup_dir.glob("oplata-базы-*.xlsx"))
-    assert list(backup_dir.glob("data-backup-*.json"))
-    assert store.data.suppliers == []
-    assert store.data.customers == []
-    assert store.data.operations == []
-    assert store.data.cash_receipts == []
-    assert store.data.other_payments == []
-    assert store.data.day_overrides == {}
-    assert "База очищена" in view.admin_status_label.text()
-
-    # Кнопка видна любому пользователю: вкладка «Конфигурация» за паролем.
-    # (isHidden, а не isVisible: само окно в тесте не показано.)
-    view.set_read_only(True, can_admin=False)
-    assert not view.admin_panel.isHidden()
-    assert not view.clear_button.isHidden()
+    assert calls == [True]
     view.close()
 
 
@@ -6074,7 +6012,7 @@ def kept_kind_name(kind) -> str:
     return str(kind.name)
 
 
-def test_clear_base_keeps_partners_and_removes_money(
+def test_clear_base_removes_partners_and_money(
     qt_app, store, monkeypatch, tmp_path
 ):
     """v0.40.0: «Очистить базу» стирает операции и суммы, справочники — нет."""
@@ -6152,34 +6090,13 @@ def test_clear_base_keeps_partners_and_removes_money(
     qt_app.processEvents()
     assert data.operations == []
     assert data.cash_receipts == []
-    # v0.78.0: виды оплат остаются — стираются только суммы. Карточка
-    # вида (ставка НДС, УНП, примечание, отмеченные даты) живёт в его
-    # первой записи, поэтому вид нельзя удалять целиком.
-    assert len(data.other_payments) == 1, "от вида осталась одна запись"
-    kind = data.other_payments[0]
-    assert kind.name == "Аренда"
-    assert kind.amount in ("0", "0.00"), "деньги удалены"
-    assert kind.vat_rate == "20", "ставка НДС вида осталась"
-    assert kind.unp == "111222333", "УНП вида остался"
-    assert kind.note == "офис", "примечание вида осталось"
-    assert kind.dates == ["2026-10-27"], "календарь вида остался"
+    assert data.other_payments == []
     assert data.year_start.supplier_debts == []
     assert data.year_start.customer_debts == []
     assert data.year_start.funds == "0.00"
-    assert data.suppliers, "поставщики остаются"
-    assert data.customers, "покупатели остаются"
-    assert data.day_overrides == {"2026-10-27": "work"}, "календарь не тронут"
-
-    # 4. Повтор «Да» на новой операции — подтверждение спрашивается
-    #    каждый раз, а не один раз за сеанс.
-    data.operations.append(
-        Operation(kind="Приход", counterparty_id=supplier.id, amount="100.00")
-    )
-    store.save()  # Обычный ввод сохраняется до следующего подтверждения.
-    _base_menu_action(window, "Очистить базу").trigger()
-    qt_app.processEvents()
-    assert data.operations == []
-    assert data.suppliers, "справочники и в этом пути остаются"
+    assert data.suppliers == []
+    assert data.customers == []
+    assert data.day_overrides == {}
     window.close()
 
 
@@ -6192,6 +6109,10 @@ def test_clear_base_says_when_nothing_to_clear(qt_app, store, monkeypatch, tmp_p
 
     monkeypatch.setattr(access_module, "data_dir", lambda: tmp_path)
     access_module.set_password("1234")
+
+    from oplata.models import AppData
+    store.data = AppData()
+    store.save()
 
     window = MainWindow(store)
     window.show()
@@ -6207,8 +6128,8 @@ def test_clear_base_says_when_nothing_to_clear(qt_app, store, monkeypatch, tmp_p
     )
     _base_menu_action(window, "Очистить базу").trigger()
     qt_app.processEvents()
-    assert store.data.suppliers, "справочники остаются и без операций"
-    assert notices and "нечего" in notices[-1]
+    assert not store.data.suppliers
+    assert notices and "нет данных" in notices[-1]
     window.close()
 
 
@@ -12145,6 +12066,7 @@ def test_report_manual_value_is_saved_and_recalculates(qt_app, store):
     store.data.kkm_reports.append(KkmReport(date="2026-02-10", amount="120000"))
     store.save()
     dialog = OrganizationReportDialog(store, date(2026, 5, 5))
+    dialog._unlock_changes = True
     dialog.show()
     qt_app.processEvents()
     table = dialog.table
@@ -12245,6 +12167,7 @@ def test_report_expense_can_be_edited_without_touching_payments(qt_app, store):
     ]
     store.save()
     dialog = OrganizationReportDialog(store, date(2026, 5, 5))
+    dialog._unlock_changes = True
     dialog.show()
     qt_app.processEvents()
     table = dialog.table

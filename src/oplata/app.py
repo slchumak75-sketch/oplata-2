@@ -68,7 +68,7 @@ from .excelio import (
     export_bases,
     import_bases,
 )
-from .models import AppData, keep_payment_kinds, set_year_start_funds
+from .models import AppData, set_year_start_funds
 from .registry import (
     REPORT as REGISTRY_REPORT,
     RETURN as REGISTRY_RETURN,
@@ -77,6 +77,7 @@ from .registry import (
     RegistryError,
     capture_registry_snapshot,
     parse_registry,
+    registry_existing_targets,
 )
 from .statement import StatementError, parse_statement
 from .statement_match import account_base_key
@@ -267,6 +268,7 @@ class MainWindow(QMainWindow):
             # (там же — кнопки раздачи, только на тестовом компьютере).
             on_open_updates=lambda: self.open_update_dialog(from_config=True),
             on_test_computer_changed=self._on_test_computer_changed,
+            on_clear_database=self._on_clear_base_clicked,
         )
         # v0.79.0: второй каталог копий — на самом компьютере (Загрузки).
         # Копия рядом с базой уезжает в облако вместе с ней: испортится
@@ -639,8 +641,8 @@ class MainWindow(QMainWindow):
             return "Эта база недоступна текущему пользователю."
         if not pages.issubset(set(self.access.pages)):
             return (
-                "В реестре есть документы для вкладок, к которым у текущего "
-                "пользователя нет доступа. Данные не загружены."
+                "В реестре или в заменяемом диапазоне есть данные разделов, "
+                "к которым у текущего пользователя нет доступа. Данные не загружены."
             )
         return None
 
@@ -732,6 +734,14 @@ class MainWindow(QMainWindow):
                 elif row.kind == REGISTRY_SALE:
                     pages.add(IDX_CUSTOMERS)
                 elif row.kind in (REGISTRY_REPORT, REGISTRY_RETURN):
+                    pages.add(IDX_KKM)
+            # Проверяем права и на ручные записи, удаляемые за диапазон.
+            for kind, _day, _partner, _slot in registry_existing_targets(registry, self.store.data, self.store.base_key):
+                if kind == REGISTRY_SUPPLY:
+                    pages.add(IDX_SUPPLIERS)
+                elif kind == REGISTRY_SALE:
+                    pages.add(IDX_CUSTOMERS)
+                else:
                     pages.add(IDX_KKM)
             problem = self._registry_access_problem(pages)
             if problem:
@@ -1086,57 +1096,42 @@ class MainWindow(QMainWindow):
         return "Ширины колонок сброшены: как в первый раз."
 
     def _on_clear_base_clicked(self) -> None:
-        """«Очистить базу»: удалить операции и суммы (v0.40.0).
-
-        Справочники (поставщики и покупатели), рабочий календарь,
-        пользователи и права **не** трогаются. Перед очисткой
-        предлагаем выгрузить базу в Excel: отменить очистку будет
-        нечем.
-        """
-
+        """Полная очистка активной базы с двумя подтверждениями и копией."""
         if not self._ask_password("Очистка базы", "Пароль администратора:"):
             return
         data = self.store.data
         operations = len(data.operations)
         cash = len(data.cash_receipts)
         others = len(data.other_payments)
-        debts = len(data.year_start.supplier_debts) + len(
-            data.year_start.customer_debts
-        )
+        debts = len(data.year_start.supplier_debts) + len(data.year_start.customer_debts)
         kkm = len(data.kkm_reports)
-        if operations + cash + others + debts + kkm == 0:
-            QMessageBox.information(
-                self,
-                "Очистка базы",
-                f"В базе «{BASE_TITLES[self.store.base_key]}» нет операций "
-                "и сумм — очищать нечего.",
-            )
+        if not (operations or cash or others or debts or kkm or data.suppliers
+                or data.customers or data.routing_rules or data.day_overrides
+                or data.imported_statement_rows or data.imported_statement_writes
+                or data.imported_registry_rows or data.org_report.years
+                or data.year_start.funds not in ("", "0", "0.00")):
+            QMessageBox.information(self, "Очистка базы", "В этой базе нет данных для очистки.")
             return
 
-        # v0.75.0: подтверждение «Да / Нет», как у остальных пунктов
-        # меню «База». Прежний вариант с тремя кнопками ушёл: выгрузка
-        # теперь отдельным пунктом меню, а не частью этого вопроса.
         snapshot = self._capture_clear_snapshot()
         if snapshot is None:
             return
-        if not self._confirm_yes_no(
-            "Очистка базы",
-            f"Удалить операции и суммы базы "
-            f"«{BASE_TITLES[self.store.base_key]}»?",
-            f"Будет удалено: операций — {operations}, "
-            f"поступлений кассы — {cash}, "
-            f"сумм прочих видов оплат — {others}, "
-            f"долгов переноса — {debts}, строк отчётов ККМ и возвратов — {kkm}.\n\n"
-            "Поставщики, покупатели, виды оплат, рабочий календарь, "
-            "пользователи и права остаются; у видов оплат обнуляются "
-            "только суммы. Отменить очистку будет нельзя, но перед "
-            "очисткой программа сама снимет копию файла базы.",
-        ):
+        details = (
+            f"Будут удалены поставщики — {len(data.suppliers)}, покупатели — {len(data.customers)}, "
+            f"свойства контрагентов — {len(data.routing_rules)}, отметки календаря — {len(data.day_overrides)}; "
+            f"операции — {operations}, поступления — {cash}, записи и виды оплат — {others}, "
+            f"долги переноса — {debts}, отчёты ККМ и возвраты — {kkm}. "
+            "Также будут очищены денежные остатки и история загрузки выписок и реестра. "
+            f"Ручные данные отчёта будут удалены (лет: {len(data.org_report.years)}). "
+            "Банк, пользователи и права сохранятся. "
+            "Перед удалением будет создана проверенная копия базы."
+        )
+        if not self._confirm_yes_no("Очистка базы — шаг 1 из 2",
+                                    f"Очистить базу «{BASE_TITLES[self.store.base_key]}»?", details):
             return
-        # v0.79.0: копия снимается до очистки — вернуться будет к чему
-        # даже если отмена нужна через неделю. Выгрузка в Excel такой
-        # страховкой не служит: она не несёт примечания и правила
-        # разноса (см. excelio).
+        if not self._confirm_yes_no("Очистка базы — шаг 2 из 2",
+                                    "Окончательно удалить перечисленные данные?", details):
+            return
         backups = self._checked_clear_backup(snapshot)
         if backups is None:
             return
@@ -1151,35 +1146,31 @@ class MainWindow(QMainWindow):
         """
 
         data = self.store.data
-        removed_ids = {item.id for item in data.operations}
-        removed_ids.update(item.id for item in data.kkm_reports)
-        data.imported_registry_rows = [link for link in data.imported_registry_rows
-                                       if link.get("record_id") not in removed_ids]
+        data.suppliers.clear()
+        data.customers.clear()
         data.operations.clear()
         data.kkm_reports.clear()
         data.cash_receipts.clear()
-        # v0.78.0: виды оплат не удаляем — это справочник, как
-        # поставщики и покупатели. У вида есть карточка (ставка НДС,
-        # УНП, примечание, отмеченные даты), и живёт она в первой
-        # записи вида: сотри записи — пропадут и настройки. Поэтому
-        # оставляем по одной записи на вид, с пустой суммой.
-        data.other_payments = keep_payment_kinds(data.other_payments)
-        # Перенос на 1 января — это тоже суммы, их убираем; дату
-        # остатков и справочники не трогаем.
+        data.other_payments.clear()
+        data.routing_rules.clear()
+        data.day_overrides.clear()
+        data.imported_registry_rows.clear()
+        data.org_report.years.clear()
+        data.imported_statement_rows.clear()
+        data.imported_statement_writes.clear()
         data.year_start.supplier_debts.clear()
         data.year_start.customer_debts.clear()
         set_year_start_funds(data, None)
+        self.data_view._pending_overrides = {}  # Сбросить также черновик календаря.
+        self.data_view._load_routing_rules()  # Не восстанавливать старые правила из UI.
         self.store.save()
         self.refresh_all_views()
         self._after_registry_import()  # открытые немодальные отчёт и журналы
         QMessageBox.information(
             self,
             "Очистка базы",
-            f"База «{BASE_TITLES[self.store.base_key]}» очищена: "
-            "операции, отчёты ККМ и возвраты, поступления кассы и долги переноса удалены, "
-            "суммы прочих видов оплат обнулены. Поставщики, "
-            "покупатели и сами виды оплат (ставка НДС, УНП, "
-            "примечание) остались."
+            f"База «{BASE_TITLES[self.store.base_key]}» очищена. "
+            "Поставщики, покупатели, свойства, календарь, оплаты, операции, ККМ и ручные данные отчёта удалены."
             + backup_text(backups or []),
         )
 
@@ -2113,6 +2104,7 @@ class MainWindow(QMainWindow):
         """
         self.receipts_view.refresh()
         self.summary_view.refresh()
+        self._refresh_open_journals()
 
     def refresh_after_operation_change(self) -> None:
         """После правки операции в журнале обновить недельные таблицы.
@@ -2122,6 +2114,7 @@ class MainWindow(QMainWindow):
         self.suppliers_view.refresh()
         self.customers_view.refresh()
         self.summary_view.refresh()
+        self._refresh_open_journals()
 
     def refresh_after_calendar_change(self) -> None:
         """После «Сохранить» в календаре перечитать обе недельные таблицы."""
@@ -2130,6 +2123,12 @@ class MainWindow(QMainWindow):
         self.customers_view.refresh()
         self.summary_view.refresh()
         self.receipts_view.refresh()
+        self._refresh_open_journals()
+
+    def _refresh_open_journals(self) -> None:
+        for dialog in list(self._journal_dialogs):
+            if dialog.isVisible():
+                dialog.refresh()
 
     def _forget_journal_dialog(self, dialog: OperationsJournalDialog) -> None:
         if dialog in self._journal_dialogs:
@@ -2142,4 +2141,5 @@ class MainWindow(QMainWindow):
         self.customers_view.refresh()
         self.receipts_view.refresh_outgoing_rows()
         self.receipts_view.refresh()
+        self._refresh_open_journals()
         # DataView от контрагентов не зависит — не трогаем, чтобы не сбрасывать год.

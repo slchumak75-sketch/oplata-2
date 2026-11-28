@@ -395,3 +395,51 @@ def test_header_fits_import_buttons_on_narrow_and_wide_windows(qt_app, tmp_path,
                        window.statement_button, window.registry_button, window.update_button]:
             assert button.width() >= button.fontMetrics().horizontalAdvance(button.text()) + 8
     window.close()
+
+
+def test_manual_record_missing_section_permission_blocks_import(qt_app, tmp_path, monkeypatch):
+    from oplata.models import Operation
+    store = make_store(tmp_path)
+    store.data.operations.append(Operation(kind=KIND_SALE, counterparty_id="cust", date="2026-11-10", amount="55"))
+    store.save()
+    path = fake_book(tmp_path / "registry.xlsx")
+    from openpyxl import load_workbook
+    book = load_workbook(path)
+    sheet = book.active
+    sheet.delete_rows(9, 4)  # Оставить только документ поставщика.
+    book.save(path)
+    book.close()
+    user = User(id="limited", name="Тест", pages=[IDX_SUPPLIERS], can_edit=True)
+    window = MainWindow(store, Access(user))
+    window.autosave_on_exit = False
+    before = store.path.read_bytes()
+    warnings = []
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(path), ""))
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    monkeypatch.setattr(RegistryDialog, "exec", lambda *_: pytest.fail("нельзя удалять покупателя без прав"))
+    window._on_load_registry_clicked()
+    assert warnings and "нет доступа" in warnings[-1]
+    assert store.path.read_bytes() == before
+    window.close()
+
+
+def test_import_confirmation_describes_manual_deletion_and_period(qt_app, tmp_path, monkeypatch):
+    from oplata.models import Operation
+    store = make_store(tmp_path)
+    store.data.operations.append(Operation(kind=KIND_SALE, counterparty_id="cust", date="2026-11-10", amount="55"))
+    store.save()
+    path = fake_book(tmp_path / "registry.xlsx")
+    dialog = RegistryDialog(store, parse_registry(path), capture_registry_snapshot(store))
+    dialog.confirm_base.setChecked(True)
+    questions = []
+    def refuse(*args):
+        questions.append(args[2])
+        return QMessageBox.StandardButton.No
+    monkeypatch.setattr(QMessageBox, "question", refuse)
+    before = store.path.read_bytes()
+    dialog._import()
+    assert questions and "включая ручные записи" in questions[0]
+    assert "10.11.2026 — 10.11.2026" in questions[0]
+    assert "Оплаты и другие даты не очищаются" in questions[0]
+    assert store.path.read_bytes() == before
+    dialog.close()

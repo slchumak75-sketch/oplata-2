@@ -117,7 +117,7 @@ class RegistryChange:
     amount: Decimal
     existing_amount: Decimal | None
     existing_count: int
-    action: str  # new | replace | same
+    action: str  # new | replace | same | delete
     counterparty_id: str = ""
     counterparty_name: str = ""
     archived: bool = False
@@ -354,7 +354,13 @@ def parse_registry(path: Path | str) -> Registry:
         for row_number, cells in enumerate(
             sheet.iter_rows(min_row=header_row + 1, max_col=max_column), header_row + 1
         ):
-            if any(cell.value not in (None, "") for cell in cells):
+            # Итоговая строка без даты и вида документа не отображается;
+            # строки с датой, но без вида документа остаются для диагностики.
+            no_date = cells[columns["дата"]].value in (None, "")
+            doc_value = cells[columns["документ"]].value
+            is_summary = no_date and (doc_value in (None, "") or
+                         (_normal(doc_value).startswith("итого") and not _kind(doc_value)))
+            if not is_summary and any(cell.value not in (None, "") for cell in cells):
                 try:
                     preview_day = _date(cells[columns["дата"]].value)
                 except ValueError:
@@ -534,6 +540,34 @@ def _same(kind: str, old: list, rows: tuple[RegistryRow, ...], amount: Decimal,
     return len(old) == 1 and old[0].kind == expected and _existing_money(old[0].amount) == amount
 
 
+def registry_existing_targets(registry: Registry, data: AppData, base_key: str) -> set[tuple[str, str, str, int | None]]:
+    """Все назначения заменяемых видов в диапазоне дат файла, включая ручные.
+
+    Оплаты и остальные данные не являются документами этого реестра.
+    Несовместимые строки ККМ блокируют замену вместо потери данных.
+    """
+    days = [row.day for row in registry.preview_rows if row.day is not None]
+    if not days:
+        days = [row.day for row in registry.rows if row.day is not None]
+    if not days:
+        return set()
+    first, last = min(days).isoformat(), max(days).isoformat()
+    targets: set[tuple[str, str, str, int | None]] = set()
+    for op in data.operations:
+        if first <= op.date <= last and op.kind in (KIND_INCOME, KIND_SALE):
+            kind = SUPPLY if op.kind == KIND_INCOME else SALE
+            targets.add((kind, op.date, op.counterparty_id, None))
+    for item in data.kkm_reports:
+        if not first <= item.date <= last:
+            continue
+        kinds = KKM_DAY_KINDS[base_key]
+        if not isinstance(item.slot, int) or not 0 <= item.slot < len(kinds) or kinds[item.slot] != item.kind:
+            raise RegistryError("В диапазоне есть строка ККМ с неверным видом или номером. Загрузка остановлена.")
+        kind = REPORT if item.kind == KKM_KIND_REPORT else RETURN
+        targets.add((kind, item.date, "", item.slot))
+    return targets
+
+
 def plan_registry(registry: Registry, data: AppData, base_key: str,
                   assignments: dict[int, str]) -> RegistryPlan:
     """Сформировать полный план; ошибки и неопределённости блокируют запись."""
@@ -606,7 +640,12 @@ def plan_registry(registry: Registry, data: AppData, base_key: str,
     if any(len(entries) > 1 for entries in active_by_doc.values()):
         issues.append("В истории реестра один документ связан с несколькими записями.")
 
-    planned_keys = set(grouped)
+    try:
+        vanished_targets = registry_existing_targets(registry, data, base_key) - set(grouped)
+    except RegistryError as exc:
+        issues.append(str(exc))
+        vanished_targets = set()
+    planned_keys = set(grouped) | vanished_targets
     for key, rows in grouped.items():
         for row in rows:
             for previous in active_by_doc.get(_doc_key(row), []):
@@ -669,6 +708,25 @@ def plan_registry(registry: Registry, data: AppData, base_key: str,
             invoiced=invoiced, due_date=due, missing_previous=missing,
             existing_details=details,
         ))
+    # Отсутствующие назначения очищаются целиком, включая ручные записи.
+    # За пределами диапазона и виды операций, не относящиеся к реестру,
+    # остаются без изменений.
+    for key in vanished_targets:
+        kind, day, partner_id, slot = key
+        target_links = [link for link in active_links if _link_target(link) == key]
+        existing = _existing(data, key)
+        try:
+            amount = sum((_existing_money(item.amount) for item in existing), Decimal("0"))
+        except ValueError:
+            issues.append(f"{date.fromisoformat(day):%d.%m.%Y}: в удаляемой записи неверная сумма.")
+            continue
+        people = data.suppliers if kind == SUPPLY else data.customers
+        person = next((item for item in people if item.id == partner_id), None)
+        changes.append(RegistryChange(kind=kind, day=day, rows=(), amount=Decimal("0"),
+                                      existing_amount=amount, existing_count=len(existing),
+                                      action="delete", counterparty_id=partner_id,
+                                      counterparty_name=person.name if person else "",
+                                      slot=slot, missing_previous=len(target_links)))
     changes.sort(key=lambda item: (item.day, KINDS.index(item.kind),
                                    item.counterparty_name.casefold(), item.slot or 0))
     plan = RegistryPlan(base_key, tuple(changes), tuple(issues), baseline_hash)
@@ -686,6 +744,13 @@ def _apply_plan(data: AppData, changes: tuple[RegistryChange, ...]) -> AppData:
     links = [link for link in result.imported_registry_rows
              if _link_target(link) not in targets and _link_key(link) not in new_doc_keys]
     for change in changes:
+        if change.action == "delete":
+            old = _existing(result, change.key)
+            if change.kind in (SUPPLY, SALE):
+                result.operations = [item for item in result.operations if item not in old]
+            else:
+                result.kkm_reports = [item for item in result.kkm_reports if item not in old]
+            continue
         old = _existing(result, change.key)
         ids: dict[int, str] = {}
         if change.kind in (SUPPLY, SALE):

@@ -313,13 +313,23 @@ class RegistryDialog(QDialog):
             replacements = sum(change.action == "replace" for change in self.plan.changes)
             missing = sum(change.missing_previous for change in self.plan.changes)
             archived = sum(change.archived for change in self.plan.changes)
+            deleted = sum(change.action == "delete" for change in self.plan.changes)
+            deleted_records = sum(change.existing_count for change in self.plan.changes if change.action == "delete")
+            days = [row.day for row in self.registry.preview_rows if row.day is not None]
+            if not days:
+                days = [row.day for row in self.registry.rows if row.day is not None]
+            period = f"{min(days):%d.%m.%Y} — {max(days):%d.%m.%Y}" if days else "—"
             question = (
                 f"Разнести документы в базу «{BASE_TITLES[self.snapshot.base_key]}»?\n\n"
+                f"Диапазон дат: {period} (включая дни без документов).\n"
                 f"Строк назначения: {len(self.plan.changes)}; с заменой прежних сумм: {replacements}.\n"
                 "Для совпавших дат старые операции этого вида могут быть удалены вместе "
                 "с документами, сроками и комментариями. В файле должны быть все "
-                "документы каждого загружаемого дня. Отсутствующие дни и строки "
-                "ККМ без документа не очищаются.\n"
+                "документы за весь диапазон дат файла. Поставки, реализации, ККМ и "
+                "возвраты в этом диапазоне заменяются, включая ручные записи; "
+                f"отсутствующие в файле назначения будут удалены: {deleted} "
+                f"(записей: {deleted_records}). "
+                "Оплаты и другие даты не очищаются.\n"
                 "Перед записью программа создаст копию текущей базы."
             )
             if missing:

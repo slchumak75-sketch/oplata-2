@@ -1,4 +1,4 @@
-﻿; Oplata.iss — установщик программы «Оплаты — Строймаркет» (v0.87.0).
+; Oplata.iss — установщик программы «Оплаты — Строймаркет» (v0.87.0).
 ;
 ; Зачем он нужен пользователю: раньше программа распространялась архивом
 ; ZIP, и при распаковке терялись файлы (в частности, Oplata.exe вырезал
@@ -95,8 +95,17 @@ Name: "{autodesktop}\Оплаты"; Filename: "{app}\{#AppExe}"; Tasks: desktopi
 ; обновления (её закрыл установщик по команде из окна «Обновить»).
 Filename: "{app}\{#AppExe}"; Description: "Запустить {#AppName}"; \
     Flags: nowait postinstall skipifsilent
+; При обновлении приложение само завершается, поэтому Restart Manager не
+; может его перезапустить. Отдельный запуск только по явному флагу обновления.
+Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent; Check: RestartAfterUpdate
 
 [Code]
+function RestartAfterUpdate(): Boolean;
+begin
+  Result := (Pos('/restartoplata', Lowercase(GetCmdTail())) > 0) or
+            (Pos('/restartapplications', Lowercase(GetCmdTail())) > 0);
+end;
+
 // v0.88.1: страховка от «Не найдена указанная процедура».
 //
 // Если в папке программы остались DLL от прежней версии (например,

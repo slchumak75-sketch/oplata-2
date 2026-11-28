@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
+from decimal import Decimal
 
 from PySide6 import QtCore
 from PySide6.QtWidgets import (
@@ -19,7 +21,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from .. import styles
+from .. import styles, calc
+from ..dates import fmt_money_plain
 from ..models import Counterparty
 from ..storage import DataStore
 from ..views.operations_view import OperationsView
@@ -90,6 +93,8 @@ class OperationsJournalDialog(QDialog):
             )
             self.title_label = title_label
             root.addWidget(title_label)
+        self.debt_label = QLabel()
+        root.addWidget(self.debt_label)
         self.view = OperationsView(
             store,
             on_data_changed=on_data_changed,
@@ -113,6 +118,19 @@ class OperationsJournalDialog(QDialog):
             self.view.set_counterparty_filter(counterparty_id)
         else:
             self.view.refresh()
+        self._refresh_debt()
+
+    def _refresh_debt(self) -> None:
+        people = self.store.data.suppliers if self.kind == "supplier" else self.store.data.customers
+        person = next((p for p in people if p.id == self.view.counterparty_id), None)
+        if person is None:
+            self.debt_label.setText("Текущая задолженность: —")
+            return
+        if self.kind == "supplier":
+            debt = sum(calc.debt_remaining_by_due_date(self.store.data, person, date.today()).values(), Decimal("0"))
+        else:
+            debt = calc.customer_debt_amount(self.store.data, person)
+        self.debt_label.setText(f"Текущая задолженность: {fmt_money_plain(debt)}")
 
     def refresh(self) -> None:
         """Перечитать открытый журнал и название после внешнего изменения."""
@@ -133,3 +151,4 @@ class OperationsJournalDialog(QDialog):
                 title = f"{person.name} · {note}" if note else person.name
             self.title_label.setText(title)
         self.view.refresh()
+        self._refresh_debt()
