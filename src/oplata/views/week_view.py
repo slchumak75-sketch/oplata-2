@@ -302,8 +302,8 @@ class WeekView(QWidget):
                     day_base.append(28)
                     day_min.append(24)
                 else:
-                    day_base.append(92)
-                    day_min.append(72)
+                    day_base.append(80)
+                    day_min.append(64)
         # v0.55.0: итоговые колонки у́же, а шрифт названий мельче
         # (просьба пользователя) — длинные наименования поставщиков и
         # покупателей перестали съедать место у дней недели.
@@ -2018,8 +2018,8 @@ class WeekView(QWidget):
         if not self._amount_items:
             return
         chosen = 8
-        # Верхняя граница тоже увеличена: шрифт интерфейса +30% (v0.12.0).
-        for size in range(styles.fs(14), 7, -1):
+        # Размер не превышает шрифт итоговых колонок, включая «Просрочено».
+        for size in range(LEAD_FONT_SIZE, 7, -1):
             font = QFont(self.table.font())
             font.setPixelSize(size)
             font.setBold(True)  # по жирной строке ВСЕГО — худший случай

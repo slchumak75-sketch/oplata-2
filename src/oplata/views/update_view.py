@@ -358,6 +358,7 @@ class UpdateDialog(QDialog):
             "/SILENT",
             "/CLOSEAPPLICATIONS",
             "/RESTARTAPPLICATIONS",
+            "/RESTARTOPLATA",
         ]
         subprocess.Popen(args)  # noqa: S603 - путь наш, из проверенного архива
         window = self.parent()

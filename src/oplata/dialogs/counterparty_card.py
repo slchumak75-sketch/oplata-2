@@ -6,8 +6,7 @@
 
 Поведение кнопок на этапе оболочки:
 * «Сохранить» — сохранить выбранного (или создать, если выбран «— Новый —»)
-  и закрыть окно;
-* «+ Добавить» — создать нового из заполненных полей, остаться в окне;
+  и остаться в окне;
 * «Удалить» — удалить выбранного (с подтверждением);
 * «Операции и долги» — закрыть карточку и открыть окно журнала
   операций этого контрагента (с v0.9.0 вкладка занята блоками
@@ -41,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from ..models import Counterparty, alphabetical_key
 from ..storage import DataStore
-from ..widgets import blue_button, danger_button, green_button
+from ..widgets import blue_button, danger_button
 from .. import styles
 
 NEW_ITEM_LABEL = "— Новый —"
@@ -197,10 +196,6 @@ class CounterpartyCardDialog(QDialog):
         operations_btn.clicked.connect(self._open_operations)
         buttons.addWidget(operations_btn)
 
-        add_btn = green_button("+ Добавить")
-        add_btn.clicked.connect(self._add)
-        buttons.addWidget(add_btn)
-
         save_btn = blue_button("Сохранить")
         save_btn.clicked.connect(self._save_and_close)
         buttons.addWidget(save_btn)
@@ -342,7 +337,7 @@ class CounterpartyCardDialog(QDialog):
         self._apply_fields(item)
         self.store.save()
         self.changed = True
-        self.accept()
+        self._reload_combo(item.id)
 
     def _delete(self) -> None:
         item = self._current()

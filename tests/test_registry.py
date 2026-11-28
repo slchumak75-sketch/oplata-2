@@ -279,8 +279,9 @@ def test_partial_file_warns_and_moved_document_blocks_if_old_target_remains(tmp_
     workbook(path, [example_rows()[2]])
     _, _, partial = prepare(store, path)
     assert not partial.issues
-    assert partial.changes[0].missing_previous == 1
-    assert partial.changes[0].action == "replace"
+    sale = next(change for change in partial.changes if change.kind == SALE)
+    assert sale.missing_previous == 1
+    assert sale.action == "replace"
 
     moved = example_rows()[2]
     moved[2] = "11.11.2026"
@@ -297,7 +298,8 @@ def test_report_reordering_requires_replacing_the_old_slot_too(tmp_path):
     commit_registry_plan(store, snapshot, plan)
     workbook(path, [example_rows()[5]])
     _, _, blocked = prepare(store, path)
-    assert any("другую дату или строку" in issue for issue in blocked.issues)
+    assert not blocked.issues
+    assert any(change.action == "delete" for change in blocked.changes)
     workbook(path, [example_rows()[5], example_rows()[4]])
     _, snapshot, swapped = prepare(store, path)
     assert not swapped.issues
@@ -408,3 +410,84 @@ def test_invalid_or_ambiguous_header_rejected(tmp_path):
     book.close()
     with pytest.raises(RegistryError, match="единственный"):
         parse_registry(path)
+
+
+def test_total_row_is_not_shown_in_preview(tmp_path):
+    path = workbook(tmp_path / "registry.xlsx", [
+        document("Отчет ККМ", 1, "10"),
+        [None, None, None, "Итого", None, None, None, "10", None, None, None],
+    ])
+    registry = parse_registry(path)
+    assert len(registry.rows) == 1
+    assert len(registry.preview_rows) == 1
+
+
+def test_reimport_deletes_missing_imports_within_range_only(tmp_path):
+    store = store_with_partners(tmp_path)
+    path = workbook(tmp_path / "registry.xlsx", [
+        document("Поступление в розницу (Товары)", 11, "10", day="01.11.2026", unp=111222333),
+        document("Реализация (Товары)", 12, "20", day="02.11.2026", unp=444555666),
+        document("Отчет ККМ", 13, "30", day="03.11.2026"),
+        document("Отчет ККМ", 14, "40", day="05.11.2026"),
+    ])
+    _, snap, plan = prepare(store, path)
+    commit_registry_plan(store, snap, plan)
+    manual = Operation(kind=KIND_SALE, counterparty_id="customer", date="2026-11-02", amount="77")
+    store.data.operations.append(manual)
+    store.save()
+    workbook(path, [
+        document("Поступление в розницу (Товары)", 11, "10", day="01.11.2026", unp=111222333),
+        document("Отчет ККМ", 13, "30", day="03.11.2026"),
+    ])
+    _, snap, plan = prepare(store, path)
+    assert not plan.issues
+    assert any(change.kind == SALE and change.action == "delete" for change in plan.changes)
+    commit_registry_plan(store, snap, plan)
+    assert not any(op.id == manual.id for op in store.data.operations)
+    assert not any(link["number"] == "12" for link in store.data.imported_registry_rows)
+    assert any(link["number"] == "14" for link in store.data.imported_registry_rows)
+    assert any(item.amount == "40.00" for item in store.data.kkm_reports)
+
+
+@pytest.mark.parametrize("base, return_slot", [(BASE_MIR, 2), (BASE_KORELICHI, 1)], ids=["mir", "korelichi"])
+def test_reimport_deletes_manual_records_in_full_range_not_payments(tmp_path, base, return_slot):
+    store = DataStore(tmp_path / "data.json", base_key=base)
+    store.data = AppData(
+        suppliers=[Counterparty(name="Тестовый поставщик", unp="111222333", id="sup")],
+        customers=[Counterparty(name="Тестовый покупатель", id="cust")],
+        operations=[
+            Operation(kind=KIND_INCOME, counterparty_id="sup", date="2026-11-02", amount="17", id="manual-supply"),
+            Operation(kind=KIND_SALE, counterparty_id="cust", date="2026-11-02", amount="27", id="manual-sale"),
+            Operation(kind=KIND_PAYMENT, counterparty_id="sup", date="2026-11-02", amount="7", id="payment"),
+            Operation(kind=KIND_SALE, counterparty_id="cust", date="2026-11-05", amount="40", id="outside"),
+        ],
+        kkm_reports=[
+            KkmReport(kind=KKM_KIND_REPORT, slot=0, date="2026-11-02", amount="31", id="manual-kkm"),
+            KkmReport(kind=KKM_KIND_RETURN, slot=return_slot, date="2026-11-02", amount="2", id="manual-return"),
+        ],
+    )
+    store.save()
+    path = workbook(tmp_path / "registry.xlsx", [
+        document("Поступление в розницу (Товары)", 1, "10", day="01.11.2026", unp=111222333),
+        document("Отчет ККМ", 2, "30", day="03.11.2026"),
+    ])
+    _, snapshot, plan = prepare(store, path)
+    assert not plan.issues
+    assert {c.kind for c in plan.changes if c.action == "delete"} == {SUPPLY, SALE, REPORT, RETURN}
+    result = commit_registry_plan(store, snapshot, plan)
+    ids = {op.id for op in store.data.operations}
+    assert not ({"manual-supply", "manual-sale"} & ids)
+    assert {"payment", "outside"} <= ids
+    assert not ({"manual-kkm", "manual-return"} & {item.id for item in store.data.kkm_reports})
+    assert any(op.date == "2026-11-01" and op.amount == "10.00" for op in store.data.operations)
+    assert any(item.date == "2026-11-03" and item.amount == "30.00" for item in store.data.kkm_reports)
+    assert any(backup.read_bytes() == snapshot.content for backup in result.backups)
+
+
+def test_invalid_kkm_slot_in_range_blocks_import(tmp_path):
+    store = store_with_partners(tmp_path)
+    store.data.kkm_reports = [KkmReport(date="2026-11-10", kind=KKM_KIND_REPORT, slot=999, amount="5")]
+    store.save()
+    path = workbook(tmp_path / "registry.xlsx", [document("Отчет ККМ", 1, "10")])
+    _, _, plan = prepare(store, path)
+    assert plan.issues and plan.candidate is None

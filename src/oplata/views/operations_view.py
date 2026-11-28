@@ -42,7 +42,7 @@ from ..models import (
 )
 from .. import styles
 from ..storage import DataStore
-from ..widgets import danger_button, green_button, make_panel
+from ..widgets import danger_button, make_panel
 
 ALL_COUNTERPARTIES = "— все контрагенты —"
 ALL_OPERATIONS = "Все операции"
@@ -227,9 +227,6 @@ class OperationsView(QWidget):
         self.edit_btn = None
         self.delete_btn = None
         if self.show_actions:
-            self.add_btn = green_button("+ Добавить")
-            self.add_btn.clicked.connect(self._add_operation)
-            title_row.addWidget(self.add_btn)
             self.edit_btn = QPushButton("Изменить")
             self.edit_btn.clicked.connect(
                 lambda: self._edit_selected_operation()
