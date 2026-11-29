@@ -12024,6 +12024,7 @@ def test_report_cells_are_editable_only_for_manual_rows(qt_app, store):
     from oplata.views.org_report_view import OrganizationReportDialog
 
     dialog = OrganizationReportDialog(store, date(2026, 5, 5))
+    dialog._unlock_report()
     dialog.show()
     qt_app.processEvents()
     table = dialog.table
@@ -12066,7 +12067,7 @@ def test_report_manual_value_is_saved_and_recalculates(qt_app, store):
     store.data.kkm_reports.append(KkmReport(date="2026-02-10", amount="120000"))
     store.save()
     dialog = OrganizationReportDialog(store, date(2026, 5, 5))
-    dialog._unlock_changes = True
+    dialog._unlock_report()
     dialog.show()
     qt_app.processEvents()
     table = dialog.table
@@ -12167,7 +12168,7 @@ def test_report_expense_can_be_edited_without_touching_payments(qt_app, store):
     ]
     store.save()
     dialog = OrganizationReportDialog(store, date(2026, 5, 5))
-    dialog._unlock_changes = True
+    dialog._unlock_report()
     dialog.show()
     qt_app.processEvents()
     table = dialog.table

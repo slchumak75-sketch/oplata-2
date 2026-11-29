@@ -1807,6 +1807,22 @@ class WeekView(QWidget):
         saved = self._scaled_saved_widths(available)
         if saved is not None:
             widths = saved
+        else:
+            # Дневные суммы не растягиваются сверх необходимого для
+            # «88 888,88». Свободное место отдаём названию контрагента;
+            # сохранённые пользователем ширины не меняем.
+            font = QFont(table.font())
+            font.setPixelSize(LEAD_FONT_SIZE)
+            font.setBold(True)
+            amount_width = max(52, QFontMetrics(font).horizontalAdvance(MAX_AMOUNT_TEXT) + 8)
+            for day in range(self.table_days):
+                for subcolumn in range(self.columns_per_day):
+                    if subcolumn == self.mark_index:
+                        continue
+                    col = self._day_column(day, subcolumn)
+                    extra = max(0, widths[col] - amount_width)
+                    widths[col] -= extra
+                    widths[0] += extra
         for col, width in enumerate(widths):
             table.setColumnWidth(col, width)
             if self.frozen_table.columnCount() == self.column_count:

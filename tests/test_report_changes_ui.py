@@ -1,9 +1,11 @@
-"""Новые функции отчёта на полностью вымышленных данных."""
+"""Отчёт: только вымышленные данные и изолированные файлы."""
 from datetime import date
 from decimal import Decimal
 
 import pytest
-from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
 
 from oplata.models import AppData
 from oplata.storage import DataStore
@@ -17,45 +19,77 @@ def qt_app():
     yield app
 
 
-def test_added_expense_is_persistent_and_affects_totals(qt_app, tmp_path, monkeypatch):
+def _editor(dialog, row, col, qt_app):
+    dialog.table.scrollToItem(dialog.table.item(row, col))
+    qt_app.processEvents()
+    QTest.mouseMove(dialog.table.viewport(), QPoint(2, 2))
+    qt_app.processEvents()
+    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, col)).center())
+    qt_app.processEvents()
+    editor = QApplication.focusWidget()
+    assert isinstance(editor, QLineEdit), f"нет встроенного редактора: {editor}"
+    assert editor.parent() is dialog.table.viewport()
+    return editor
+
+
+def test_added_expense_inline_and_affects_totals(qt_app, tmp_path, monkeypatch):
     store = DataStore(tmp_path / "data.json")
     store.data = AppData()
     store.save()
-    dialog = OrganizationReportDialog(store, date(2027, 1, 1))
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("Тестовые затраты", True))
+    dialog = OrganizationReportDialog(store, date(2090, 1, 1))
+    dialog.show()
+    qt_app.processEvents()
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: pytest.fail("всплывающий ввод"))
     dialog._add_expense()
-    names = [row.title for row in dialog.report().rows]
-    row = names.index("Тестовые затраты")
+    qt_app.processEvents()
+    editor = QApplication.focusWidget()
+    assert isinstance(editor, QLineEdit)
+    editor.selectAll()
+    QTest.keyClicks(editor, "Test expense")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    qt_app.processEvents()
+    names = [line.title for line in dialog.report().rows]
+    row = names.index("Test expense")
     assert row > names.index("Себестоимость затрат без НДС")
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **kw: ("150.50", True))
-    dialog._hover_cell(row, 3)
+    editor = _editor(dialog, row, 3, qt_app)
+    editor.selectAll()
+    QTest.keyClicks(editor, "150.50")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    qt_app.processEvents()
     assert dialog.report().value(report.COST_EXPENSES_ROW, 0) == Decimal("150.50")
-    assert DataStore(store.path).data.org_report.quarter(2027, "report_expense:Тестовые затраты", 0) == "150.50"
+    assert DataStore(store.path).data.org_report.quarter(2090, "report_expense:Test expense", 0) == "150.50"
     assert not store.data.other_payments
     dialog.close()
 
 
-def test_report_deadline_and_unlock(qt_app, tmp_path, monkeypatch):
+def test_report_locked_hover_never_blocks_and_unlocks(qt_app, tmp_path, monkeypatch):
     import oplata.views.org_report_view as module
     class Today(date):
         @classmethod
-        def today(cls):
-            return cls(2026, 4, 21)
+        def today(cls): return cls(2026, 4, 21)
     monkeypatch.setattr(module, "date", Today)
     store = DataStore(tmp_path / "data.json")
     store.data = AppData()
     store.save()
     dialog = OrganizationReportDialog(store, date(2026, 1, 1))
-    assert dialog._locked(0)
-    assert not dialog._locked(1)
+    dialog.show()
+    qt_app.processEvents()
+    assert dialog._locked(0) and not dialog._locked(1)
     row = next(i for i, line in enumerate(dialog.report().rows) if line.key == report.SALE_VAT_ROW)
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
-    dialog.table.item(row, 3).setText("15")
-    assert store.data.org_report.quarter(2026, report.SALE_VAT_ROW, 0) == ""
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: pytest.fail("модальное предупреждение"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: pytest.fail("лишнее подтверждение"))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: pytest.fail("всплывающий ввод"))
+    for _ in range(3):
+        dialog._hover_cell(row, 3)
+        dialog._hover_cell(row, 2)
+    assert not (dialog.table.item(row, 3).flags() & Qt.ItemFlag.ItemIsEditable)
+    assert "Внести изменения" in dialog.table.item(row, 3).toolTip()
     dialog._unlock_report()
-    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("15", True))
-    dialog._hover_cell(row, 3)
+    assert dialog.table.item(row, 3).flags() & Qt.ItemFlag.ItemIsEditable
+    editor = _editor(dialog, row, 3, qt_app)
+    QTest.keyClicks(editor, "15")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    qt_app.processEvents()
     assert store.data.org_report.quarter(2026, report.SALE_VAT_ROW, 0) == "15"
     dialog.set_year(2025)
     assert dialog._locked(0)
@@ -75,16 +109,63 @@ def test_report_deadline_includes_twentieth(qt_app, tmp_path, monkeypatch):
     dialog.close()
 
 
-def test_hover_does_not_overwrite_external_change(qt_app, tmp_path, monkeypatch):
+def test_report_read_only_and_width_edit_mode_do_not_open_editor(qt_app, tmp_path):
+    store = DataStore(tmp_path / "data.json")
+    store.data = AppData()
+    dialog = OrganizationReportDialog(store, date(2090, 1, 1), read_only=True)
+    dialog.show()
+    qt_app.processEvents()
+    row = next(i for i, line in enumerate(dialog.report().rows) if line.key == report.SALE_VAT_ROW)
+    dialog._hover_cell(row, 3)
+    assert not isinstance(QApplication.focusWidget(), QLineEdit)
+    dialog.set_read_only(False)
+    dialog.set_columns_editable(True)
+    dialog._last_hover = None
+    dialog._hover_cell(row, 3)
+    assert not isinstance(QApplication.focusWidget(), QLineEdit)
+    dialog.close()
+
+
+def test_moving_between_cells_saves_previous_inline_value(qt_app, tmp_path):
     store = DataStore(tmp_path / "data.json")
     store.data = AppData()
     store.save()
-    dialog = OrganizationReportDialog(store, date(2027, 1, 1))
+    dialog = OrganizationReportDialog(store, date(2090, 1, 1))
+    dialog.show()
+    qt_app.processEvents()
     row = next(i for i, line in enumerate(dialog.report().rows) if line.key == report.SALE_VAT_ROW)
-    def edit_while_prompt_open(*args, **kwargs):
-        store.data.org_report.set_quarter(2027, report.SALE_VAT_ROW, 0, "50")
-        return "100", True
-    monkeypatch.setattr(QInputDialog, "getText", edit_while_prompt_open)
-    dialog._hover_cell(row, 3)
-    assert store.data.org_report.quarter(2027, report.SALE_VAT_ROW, 0) == "50"
+    editor = _editor(dialog, row, 3, qt_app)
+    QTest.keyClicks(editor, "12.34")
+    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, 4)).center())
+    qt_app.processEvents()
+    editor2 = QApplication.focusWidget()
+    assert isinstance(editor2, QLineEdit)
+    assert store.data.org_report.quarter(2090, report.SALE_VAT_ROW, 0) == "12.34"
+    QTest.keyClicks(editor2, "56.78")
+    QTest.keyClick(editor2, Qt.Key.Key_Return)
+    qt_app.processEvents()
+    assert store.data.org_report.quarter(2090, report.SALE_VAT_ROW, 1) == "56.78"
+    dialog.close()
+
+
+def test_moving_from_open_quarter_to_closed_saves_without_popup(qt_app, tmp_path, monkeypatch):
+    import oplata.views.org_report_view as module
+    class Today(date):
+        @classmethod
+        def today(cls): return cls(2026, 4, 21)
+    monkeypatch.setattr(module, "date", Today)
+    store = DataStore(tmp_path / "data.json")
+    store.data = AppData()
+    store.save()
+    dialog = OrganizationReportDialog(store, date(2026, 1, 1))
+    dialog.show()
+    qt_app.processEvents()
+    row = next(i for i, line in enumerate(dialog.report().rows) if line.key == report.SALE_VAT_ROW)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: pytest.fail("модальное окно"))
+    editor = _editor(dialog, row, 4, qt_app)
+    QTest.keyClicks(editor, "42")
+    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, 3)).center())
+    qt_app.processEvents()
+    assert store.data.org_report.quarter(2026, report.SALE_VAT_ROW, 1) == "42"
+    assert store.data.org_report.quarter(2026, report.SALE_VAT_ROW, 0) == ""
     dialog.close()
