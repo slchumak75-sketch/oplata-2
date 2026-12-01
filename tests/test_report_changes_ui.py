@@ -215,3 +215,39 @@ def test_delete_added_expense_and_respect_locked_year(qt_app, tmp_path, monkeypa
     dialog._delete_expense()
     assert "report_expense:Тест" not in store.data.org_report.years["2020"]
     dialog.close()
+
+
+def test_save_changes_finishes_active_edit_and_relocks(qt_app, tmp_path, monkeypatch):
+    import oplata.views.org_report_view as module
+    class Today(date):
+        @classmethod
+        def today(cls): return cls(2026, 4, 21)
+    monkeypatch.setattr(module, "date", Today)
+    store = DataStore(tmp_path / "data.json")
+    store.data = AppData()
+    store.save()
+    dialog = OrganizationReportDialog(store, date(2026, 1, 1))
+    dialog.show()
+    qt_app.processEvents()
+    assert not dialog.save_changes_button.isEnabled()
+    dialog.unlock_button.click()
+    assert dialog.save_changes_button.isEnabled()
+    row = next(i for i, line in enumerate(dialog.report().rows) if line.key == report.SALE_VAT_ROW)
+    editor = _editor(dialog, row, 3, qt_app)
+    QTest.keyClicks(editor, "123.45")
+    QTest.mouseClick(dialog.save_changes_button, Qt.MouseButton.LeftButton)
+    qt_app.processEvents()
+    assert DataStore(store.path).data.org_report.quarter(2026, report.SALE_VAT_ROW, 0) == "123.45"
+    assert dialog._locked(0)
+    assert not dialog._locked(1)
+    assert not dialog.save_changes_button.isEnabled()
+    assert not dialog.table.item(row, 3).flags() & Qt.ItemFlag.ItemIsEditable
+    dialog.unlock_button.click()
+    assert not dialog._locked(0)
+    dialog.set_year(2025)
+    assert not dialog.save_changes_button.isEnabled()
+    dialog.unlock_button.click()
+    dialog.set_read_only(True)
+    assert not dialog.save_changes_button.isEnabled()
+    assert dialog._locked(0)
+    dialog.close()

@@ -145,6 +145,9 @@ class OrganizationReportDialog(QDialog):
         self.unlock_button = QPushButton("Внести изменения")
         self.unlock_button.clicked.connect(self._unlock_report)
         self.unlock_button.setEnabled(not read_only)
+        self.save_changes_button = QPushButton("Сохранить изменения")
+        self.save_changes_button.clicked.connect(self._save_changes)
+        self.save_changes_button.setEnabled(False)
         self.add_expense_button.setEnabled(not read_only)
         root.addLayout(bar)
 
@@ -185,6 +188,7 @@ class OrganizationReportDialog(QDialog):
         buttons.addWidget(self.delete_expense_button)
         buttons.addWidget(self.restore_expense_button)
         buttons.addWidget(self.unlock_button)
+        buttons.addWidget(self.save_changes_button)
         close_button = QPushButton("Закрыть")
         close_button.clicked.connect(self.accept)
         buttons.addWidget(close_button)
@@ -198,6 +202,7 @@ class OrganizationReportDialog(QDialog):
 
     def _year_changed(self, *_args) -> None:
         self._unlock_changes = False
+        self.save_changes_button.setEnabled(False)
         self._last_hover = None
         self.hint_label.setText(self._access_hint())
         self.refresh()
@@ -214,8 +219,23 @@ class OrganizationReportDialog(QDialog):
         if self.read_only:
             return
         self._unlock_changes = True
+        self.save_changes_button.setEnabled(True)
         self._last_hover = None
-        self.hint_label.setText("Изменение закрытых кварталов разрешено до смены года или закрытия окна.")
+        self.hint_label.setText("Изменение закрытых кварталов разрешено. Нажмите «Сохранить изменения», чтобы снова закрыть их.")
+        self.refresh()
+
+    def _save_changes(self) -> None:
+        if self.read_only or not self._unlock_changes:
+            return
+        # Закончить текущий ввод до блокировки: itemChanged сохраняет его
+        # сразу. Повторная запись всей базы без изменений не нужна.
+        focused = QApplication.focusWidget()
+        if isinstance(focused, QLineEdit) and focused.parent() is self.table.viewport():
+            self.table.setFocus()
+        self._unlock_changes = False
+        self.save_changes_button.setEnabled(False)
+        self._last_hover = None
+        self.hint_label.setText(self._access_hint())
         self.refresh()
 
     def _add_expense(self) -> None:
@@ -459,6 +479,7 @@ class OrganizationReportDialog(QDialog):
             self.delete_expense_button.setEnabled(not read_only)
             self.restore_expense_button.setEnabled(not read_only)
             self.unlock_button.setEnabled(not read_only)
+            self.save_changes_button.setEnabled(not read_only and self._unlock_changes)
             self.hint_label.setText(self._access_hint())
             self.refresh()
 
