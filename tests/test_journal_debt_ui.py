@@ -26,3 +26,24 @@ def test_journal_shows_current_debt_and_refreshes(qt_app, tmp_path, kind, operat
     dialog.refresh()
     assert "50,00" in dialog.debt_label.text()
     dialog.close()
+
+
+def test_mutual_journal_comparison_and_mismatch(qt_app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    from oplata.storage import BASE_MIR, BASE_KORELICHI
+    from test_mutual_debt import example
+    a, b = example()
+    store = DataStore(tmp_path / "data.json", base_key=BASE_MIR)
+    store.data = a
+    other = DataStore(tmp_path / "data-korelichi.json", base_key=BASE_KORELICHI)
+    other.data = b
+    other.save()
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("Организация А · УНП 111111111", True))
+    dialog = OperationsJournalDialog(store, "supplier", "as")
+    dialog._compare_mutual()
+    assert "КОРЕЛИЧИ должна МИР: 40,00" in dialog.mutual_label.text()
+    b.operations[0].amount = "71"
+    other.save()
+    dialog._compare_mutual()
+    assert "не совпадают" in dialog.mutual_label.text()
+    dialog.close()

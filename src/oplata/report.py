@@ -219,6 +219,8 @@ def expense_rows(
         if row.name == calc.SUPPLIERS_PAYMENTS_TITLE:
             continue
         key = expense_key(row.name)
+        if "report_hidden:" + row.name in manual.years.get(str(year), {}):
+            continue
         quarters: list[Decimal] = []
         edited: list[int] = []
         for number in range(4):
