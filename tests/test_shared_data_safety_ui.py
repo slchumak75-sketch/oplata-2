@@ -251,7 +251,7 @@ def test_report_respects_manager_read_only_even_after_role_change(qt_app, store)
     assert store.path.read_bytes() == before
 
     window.apply_current_user(admin)
-    assert "наведите указатель" in dialog.hint_label.text()
+    assert "нажмите на ячейку" in dialog.hint_label.text()
     dialog._unlock_report()
     assert vat_cell().flags() & Qt.ItemFlag.ItemIsEditable
     vat_cell().setText("77,00")

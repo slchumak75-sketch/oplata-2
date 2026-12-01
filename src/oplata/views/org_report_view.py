@@ -5,7 +5,7 @@
 выделены затраты, справочно указан НДС 0/20/25).
 
 Считает ``report.organization_report``, здесь — только показ и ввод.
-Четыре строки приходят из бухгалтерии и вводятся при наведении на клетку: «НДС Реализация (Накладные)»,
+Четыре строки приходят из бухгалтерии и вводятся по щелчку на клетку: «НДС Реализация (Накладные)»,
 «Товары реализация без НДС», «Входящий НДС», «Себестоимость реализация
 без НДС». Введённое сразу сохраняется в данные и пересчитывает таблицу.
 Выгрузки и печати нет — по просьбе пользователя это только окно.
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -26,10 +26,13 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
+    QMessageBox,
     QLabel,
     QLineEdit,
     QPushButton,
     QSpinBox,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -71,6 +74,16 @@ COL_TOTAL = 7
 MANUAL_BG = QColor("#e8f1f8")
 
 _MONEY_ALIGN = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
+
+class _ReportDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, option, index):  # noqa: N802 - Qt API
+        editor = super().createEditor(parent, option, index)
+        if isinstance(editor, QLineEdit) and COL_FIRST_QUARTER <= index.column() < COL_TOTAL:
+            # Редактор и отображение используют одинаковое выравнивание:
+            # число не прыгает при открытии и закрытии редактора.
+            editor.setAlignment(_MONEY_ALIGN)
+        return editor
 
 
 class OrganizationReportDialog(QDialog):
@@ -121,8 +134,14 @@ class OrganizationReportDialog(QDialog):
         this_year.clicked.connect(self.go_this_year)
         bar.addWidget(this_year)
         bar.addStretch(1)
-        self.add_expense_button = QPushButton("Добавить строку затрат")
+        self.add_expense_button = QPushButton("Добавить затраты")
         self.add_expense_button.clicked.connect(self._add_expense)
+        self.delete_expense_button = QPushButton("Удалить затраты")
+        self.delete_expense_button.clicked.connect(self._delete_expense)
+        self.delete_expense_button.setEnabled(not read_only)
+        self.restore_expense_button = QPushButton("Восстановить затраты")
+        self.restore_expense_button.clicked.connect(self._restore_expense)
+        self.restore_expense_button.setEnabled(not read_only)
         self.unlock_button = QPushButton("Внести изменения")
         self.unlock_button.clicked.connect(self._unlock_report)
         self.unlock_button.setEnabled(not read_only)
@@ -136,11 +155,9 @@ class OrganizationReportDialog(QDialog):
         # --- таблица: строка, НДС, четыре квартала, «Итого» ---
         self.headers = list(COLUMN_TITLES)
         self.table = QTableWidget(0, len(self.headers))
+        self.table.setItemDelegate(_ReportDelegate(self.table))
         self.table.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.table.setMouseTracking(True)
-        self.table.viewport().setMouseTracking(True)
-        self.table.viewport().installEventFilter(self)
-        self.table.cellEntered.connect(self._hover_cell)
+        self.table.cellClicked.connect(self._hover_cell)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setHorizontalHeaderLabels(self.headers)
         self.table.verticalHeader().setVisible(False)
@@ -163,9 +180,11 @@ class OrganizationReportDialog(QDialog):
         root.addWidget(hint)
 
         buttons = QHBoxLayout()
-        buttons.addWidget(self.add_expense_button)
-        buttons.addWidget(self.unlock_button)
         buttons.addStretch(1)
+        buttons.addWidget(self.add_expense_button)
+        buttons.addWidget(self.delete_expense_button)
+        buttons.addWidget(self.restore_expense_button)
+        buttons.addWidget(self.unlock_button)
         close_button = QPushButton("Закрыть")
         close_button.clicked.connect(self.accept)
         buttons.addWidget(close_button)
@@ -219,20 +238,51 @@ class OrganizationReportDialog(QDialog):
         self.table.scrollToItem(self.table.item(row, COL_TITLE))
         self.table.editItem(self.table.item(row, COL_TITLE))
 
-    def eventFilter(self, watched, event):  # noqa: N802 - Qt API
-        if watched is self.table.viewport():
-            if event.type() == QEvent.Type.Leave:
-                self._last_hover = None
-            elif event.type() == QEvent.Type.MouseMove:
-                index = self.table.indexAt(event.position().toPoint())
-                if index.isValid():
-                    self._hover_cell(index.row(), index.column())
-        return super().eventFilter(watched, event)
+    def _delete_expense(self) -> None:
+        if self.read_only:
+            return
+        choices = [line for line in self.report().rows if line.expense]
+        if not choices:
+            return
+        labels = [line.title for line in choices]
+        name, ok = QInputDialog.getItem(self, "Удалить затраты", "Строка затрат:", labels, 0, False)
+        if not ok:
+            return
+        line = choices[labels.index(name)]
+        # Удаление влияет на весь год, поэтому закрытые кварталы нужно разблокировать.
+        if any(self._locked(i) for i in range(4)):
+            QMessageBox.information(self, "Закрытый квартал", "Для удаления нажмите «Внести изменения».")
+            return
+        if QMessageBox.question(self, "Удалить затраты", f"Убрать «{name}» из отчёта за {self.current_year()} год? Оплаты не изменятся.") != QMessageBox.StandardButton.Yes:
+            return
+        rows = self.store.data.org_report.years.setdefault(str(self.current_year()), {})
+        if line.key.startswith("report_expense:"):
+            rows.pop(line.key, None)
+        else:
+            rows["report_hidden:" + name] = ["1", "", "", ""]
+        self.store.save()
+        self.refresh()
+
+    def _restore_expense(self) -> None:
+        if self.read_only:
+            return
+        rows = self.store.data.org_report.years.get(str(self.current_year()), {})
+        names = sorted(key.removeprefix("report_hidden:") for key in rows if key.startswith("report_hidden:"))
+        if not names:
+            QMessageBox.information(self, "Восстановить затраты", "Скрытых строк затрат за этот год нет.")
+            return
+        name, ok = QInputDialog.getItem(self, "Восстановить затраты", "Строка затрат:", names, 0, False)
+        if not ok:
+            return
+        if any(self._locked(i) for i in range(4)):
+            QMessageBox.information(self, "Закрытый квартал", "Для восстановления нажмите «Внести изменения».")
+            return
+        rows.pop("report_hidden:" + name, None)
+        self.store.save()
+        self.refresh()
 
     def _hover_cell(self, row: int, column: int) -> None:
         target = (row, column)
-        if target == self._last_hover:
-            return
         self._last_hover = target
         if self.read_only or getattr(self.resizer, "enabled", False):
             return
@@ -395,7 +445,7 @@ class OrganizationReportDialog(QDialog):
         return (
             "Строки «НДС Реализация (Накладные)», «Товары реализация без "
             "НДС», «Входящий НДС» и «Себестоимость реализация без НДС» "
-            "заполняются из бухгалтерии — наведите указатель на ячейку. "
+            "заполняются из бухгалтерии — нажмите на ячейку. "
             "Закрытые кварталы доступны после кнопки «Внести изменения»."
         )
 
@@ -406,6 +456,8 @@ class OrganizationReportDialog(QDialog):
             if read_only:
                 self._unlock_changes = False
             self.add_expense_button.setEnabled(not read_only)
+            self.delete_expense_button.setEnabled(not read_only)
+            self.restore_expense_button.setEnabled(not read_only)
             self.unlock_button.setEnabled(not read_only)
             self.hint_label.setText(self._access_hint())
             self.refresh()

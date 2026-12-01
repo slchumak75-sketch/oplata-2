@@ -24,7 +24,7 @@ def _editor(dialog, row, col, qt_app):
     qt_app.processEvents()
     QTest.mouseMove(dialog.table.viewport(), QPoint(2, 2))
     qt_app.processEvents()
-    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, col)).center())
+    QTest.mouseClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=dialog.table.visualItemRect(dialog.table.item(row, col)).center())
     qt_app.processEvents()
     editor = QApplication.focusWidget()
     assert isinstance(editor, QLineEdit), f"нет встроенного редактора: {editor}"
@@ -136,7 +136,7 @@ def test_moving_between_cells_saves_previous_inline_value(qt_app, tmp_path):
     row = next(i for i, line in enumerate(dialog.report().rows) if line.key == report.SALE_VAT_ROW)
     editor = _editor(dialog, row, 3, qt_app)
     QTest.keyClicks(editor, "12.34")
-    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, 4)).center())
+    QTest.mouseClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=dialog.table.visualItemRect(dialog.table.item(row, 4)).center())
     qt_app.processEvents()
     editor2 = QApplication.focusWidget()
     assert isinstance(editor2, QLineEdit)
@@ -164,8 +164,54 @@ def test_moving_from_open_quarter_to_closed_saves_without_popup(qt_app, tmp_path
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: pytest.fail("модальное окно"))
     editor = _editor(dialog, row, 4, qt_app)
     QTest.keyClicks(editor, "42")
-    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, 3)).center())
+    QTest.mouseClick(dialog.table.viewport(), Qt.MouseButton.LeftButton, pos=dialog.table.visualItemRect(dialog.table.item(row, 3)).center())
     qt_app.processEvents()
     assert store.data.org_report.quarter(2026, report.SALE_VAT_ROW, 1) == "42"
     assert store.data.org_report.quarter(2026, report.SALE_VAT_ROW, 0) == ""
+    dialog.close()
+
+
+def test_click_not_hover_and_hide_restore_payment_expense(qt_app, tmp_path, monkeypatch):
+    from oplata.models import OtherPayment
+    store = DataStore(tmp_path / "data.json")
+    store.data = AppData(other_payments=[OtherPayment(date="2090-01-02", name="Тест затрат", amount="150")])
+    store.save()
+    dialog = OrganizationReportDialog(store, date(2090, 1, 1))
+    dialog.show()
+    qt_app.processEvents()
+    row = next(i for i, line in enumerate(dialog.report().rows) if line.title == "Тест затрат")
+    dialog.table.scrollToItem(dialog.table.item(row, 3))
+    qt_app.processEvents()
+    QTest.mouseMove(dialog.table.viewport(), dialog.table.visualItemRect(dialog.table.item(row, 3)).center())
+    qt_app.processEvents()
+    assert not isinstance(QApplication.focusWidget(), QLineEdit)
+    editor = _editor(dialog, row, 3, qt_app)
+    assert isinstance(editor, QLineEdit)
+    assert editor.alignment() & Qt.AlignmentFlag.AlignRight
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("Тест затрат", True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    dialog._delete_expense()
+    assert all(line.title != "Тест затрат" for line in dialog.report().rows)
+    assert len(store.data.other_payments) == 1
+    assert dialog.report().value(report.COST_EXPENSES_ROW, 0) == 0
+    assert "report_hidden:Тест затрат" in DataStore(store.path).data.org_report.years["2090"]
+    dialog._restore_expense()
+    assert dialog.report().value(report.COST_EXPENSES_ROW, 0) == Decimal("150")
+    dialog.close()
+
+
+def test_delete_added_expense_and_respect_locked_year(qt_app, tmp_path, monkeypatch):
+    store = DataStore(tmp_path / "data.json")
+    store.data = AppData()
+    store.data.org_report.years["2020"] = {"report_expense:Тест": ["100", "", "", ""]}
+    dialog = OrganizationReportDialog(store, date(2020, 1, 1))
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *args: ("Тест", True))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: QMessageBox.StandardButton.Ok)
+    dialog._delete_expense()
+    assert "report_expense:Тест" in store.data.org_report.years["2020"]
+    dialog._unlock_report()
+    dialog._delete_expense()
+    assert "report_expense:Тест" not in store.data.org_report.years["2020"]
     dialog.close()

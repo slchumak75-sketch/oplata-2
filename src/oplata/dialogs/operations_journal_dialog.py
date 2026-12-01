@@ -16,15 +16,16 @@ from PySide6 import QtCore
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QPushButton,
     QVBoxLayout,
 )
 
-from .. import styles, calc
+from .. import styles, calc, mutual_debt
 from ..dates import fmt_money_plain
 from ..models import Counterparty
-from ..storage import DataStore
+from ..storage import BASE_FILES, BASE_TITLES, OTHER_BASE, DataStore, read_existing_data
 from ..views.operations_view import OperationsView
 
 
@@ -95,6 +96,12 @@ class OperationsJournalDialog(QDialog):
             root.addWidget(title_label)
         self.debt_label = QLabel()
         root.addWidget(self.debt_label)
+        self.mutual_label = QLabel("")
+        self.mutual_label.setWordWrap(True)
+        root.addWidget(self.mutual_label)
+        self.mutual_button = QPushButton("Сверить взаимную задолженность")
+        self.mutual_button.clicked.connect(self._compare_mutual)
+        root.addWidget(self.mutual_button)
         self.view = OperationsView(
             store,
             on_data_changed=on_data_changed,
@@ -118,7 +125,55 @@ class OperationsJournalDialog(QDialog):
             self.view.set_counterparty_filter(counterparty_id)
         else:
             self.view.refresh()
+        self.debt_label.show()
+        self.mutual_label.clear()  # результат мог устареть
         self._refresh_debt()
+
+    def _compare_mutual(self) -> None:
+        self.debt_label.show()
+        self.mutual_label.clear()
+        people = self.store.data.suppliers if self.kind == "supplier" else self.store.data.customers
+        person = next((p for p in people if p.id == self.view.counterparty_id), None)
+        if person is None or not person.unp.strip():
+            self.mutual_label.setText("Сверка невозможна: у выбранной карточки не указан УНП.")
+            return
+        other_key = OTHER_BASE.get(self.store.base_key)
+        if other_key is None:
+            self.mutual_label.setText("Сверка невозможна: неизвестная база.")
+            return
+        # Читаем только существующий соседний файл, никогда не создаём демо.
+        other = read_existing_data(self.store.path.parent / BASE_FILES[other_key])
+        if other is None:
+            self.mutual_label.setText("Сверка невозможна: другая база недоступна или повреждена.")
+            return
+        candidates = {}
+        for candidate in other.suppliers + other.customers:
+            unp = candidate.unp.strip()
+            if unp and unp != person.unp.strip():
+                candidates.setdefault(unp, candidate.name)
+        if not candidates:
+            self.mutual_label.setText("Сверка невозможна: во второй базе нет карточки вашей организации с УНП.")
+            return
+        options = [f"{name} · УНП {unp}" for unp, name in sorted(candidates.items())]
+        selected, ok = QInputDialog.getItem(self, "Сверка организаций", "Выберите карточку вашей организации во второй базе:", options, 0, False)
+        if not ok:
+            return
+        own_unp = selected.rsplit(" · УНП ", 1)[1]
+        try:
+            difference = mutual_debt.compare(self.store.data, other, person.unp.strip(), own_unp, date.today())
+        except ValueError as error:
+            self.mutual_label.setText(str(error))
+            return
+        own_name = BASE_TITLES.get(self.store.base_key, self.store.base_key)
+        other_name = BASE_TITLES.get(other_key, other_key)
+        if difference > 0:
+            text = f"{other_name} должна {own_name}: {fmt_money_plain(difference)} руб."
+        elif difference < 0:
+            text = f"{own_name} должна {other_name}: {fmt_money_plain(-difference)} руб."
+        else:
+            text = "Взаимная задолженность: 0,00 руб."
+        self.debt_label.hide()
+        self.mutual_label.setText(text + " (справочно на момент сверки, без изменения операций)")
 
     def _refresh_debt(self) -> None:
         people = self.store.data.suppliers if self.kind == "supplier" else self.store.data.customers
@@ -151,4 +206,6 @@ class OperationsJournalDialog(QDialog):
                 title = f"{person.name} · {note}" if note else person.name
             self.title_label.setText(title)
         self.view.refresh()
+        self.debt_label.show()
+        self.mutual_label.clear()  # результат мог устареть
         self._refresh_debt()
