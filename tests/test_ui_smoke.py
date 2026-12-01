@@ -5936,13 +5936,13 @@ def test_base_tools_ask_password_before_work(qt_app, store, monkeypatch, tmp_pat
         "getText",
         staticmethod(lambda *args, **kwargs: (answers["текст"], answers["ок"])),
     )
-    _base_menu_action(window, "Выгрузить").trigger()
+    _base_menu_action(window, "Сохранить базу").trigger()
     _base_menu_action(window, "Загрузить").trigger()
     qt_app.processEvents()
     assert calls == [], "с неверным паролем кнопки работать не должны"
 
     answers["текст"] = "1234"
-    _base_menu_action(window, "Выгрузить").trigger()
+    _base_menu_action(window, "Сохранить базу").trigger()
     _base_menu_action(window, "Загрузить").trigger()
     qt_app.processEvents()
     assert calls == ["export", "import"]
