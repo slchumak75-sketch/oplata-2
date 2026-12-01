@@ -3982,7 +3982,7 @@ def test_base_exchange_buttons_are_admin_only(qt_app, store):
 
     # Администратор видит все пункты базы и «Конфигурацию».
     assert admin_titles() == [
-        "Выгрузить базу",
+        "Сохранить базу",
         "Загрузить базу",
         "Очистить базу",
         "Очистить таблицы…",
@@ -3996,7 +3996,7 @@ def test_base_exchange_buttons_are_admin_only(qt_app, store):
     assert admin_titles() == ["Конфигурация"]
 
     window.apply_current_user(admin)
-    assert admin_titles()[0] == "Выгрузить базу"
+    assert admin_titles()[0] == "Сохранить базу"
     window.close()
 
 
@@ -11484,7 +11484,7 @@ def test_base_menu_and_plus_button_hold_base_actions(qt_app, store):
         if not action.isSeparator()
     ]
     assert base_titles == [
-        "Выгрузить базу",
+        "Сохранить базу",
         "Загрузить базу",
         "Очистить базу",
         "Очистить таблицы…",
@@ -11796,7 +11796,7 @@ def test_base_menu_has_no_restore_item_but_copies_are_kept(
     ]
     assert "Восстановить из копии…" not in titles
     assert titles == [
-        "Выгрузить базу",
+        "Сохранить базу",
         "Загрузить базу",
         "Очистить базу",
         "Очистить таблицы…",
