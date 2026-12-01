@@ -452,7 +452,7 @@ class MainWindow(QMainWindow):
         # потерял бы вход в «Конфигурацию», открывающийся по паролю
         # (правило v0.50.0). Пункты самой базы прячем по правам.
         self._admin_base_actions = [
-            base_menu.addAction("Выгрузить базу", self._on_export_clicked),
+            base_menu.addAction("Сохранить базу", self._on_export_clicked),
             base_menu.addAction("Загрузить базу", self._on_import_clicked),
         ]
         base_menu.addSeparator()
