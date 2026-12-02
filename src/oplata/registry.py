@@ -27,6 +27,7 @@ try:
 except ImportError:  # pragma: no cover - зависит от установленного пакета
     load_workbook = None
 
+from .mxl_reader import MxlError, read_mxl
 from .calc import payment_due_date
 from .models import (
     KIND_INCOME,
@@ -299,27 +300,34 @@ def _headers(sheet) -> list[tuple[int, dict[str, int]]]:
 
 def parse_registry(path: Path | str) -> Registry:
     """Прочитать образец реестра без записи в базу и без вывода содержимого."""
-    if load_workbook is None:
-        raise RegistryError("Для чтения реестра необходим openpyxl.")
     path = Path(path)
-    if path.suffix.lower() != ".xlsx":
-        raise RegistryError("Выберите реестр в формате .xlsx.")
-    try:
-        if path.stat().st_size > MAX_ARCHIVE_BYTES:
-            raise RegistryError("Файл реестра слишком большой.")
-        with ZipFile(path) as archive:
-            entries = archive.infolist()
-            if sum(item.file_size for item in entries) > MAX_EXPANDED_BYTES:
-                raise RegistryError("Содержимое реестра слишком большое.")
-            if any(item.flag_bits & 1 for item in entries):
-                raise RegistryError("Защищённый паролем реестр не поддерживается.")
-        book = load_workbook(path, data_only=False, read_only=True, keep_links=False)
-    except RegistryError:
-        raise
-    except (OSError, BadZipFile, ValueError, KeyError) as exc:
-        raise RegistryError("Не удалось открыть книгу .xlsx. Проверьте файл.") from exc
-    except Exception as exc:  # openpyxl выдаёт разные ошибки повреждённого XML
-        raise RegistryError("Не удалось прочитать книгу .xlsx. Проверьте файл.") from exc
+    suffix = path.suffix.lower()
+    if suffix == ".mxl":
+        try:
+            book = read_mxl(path, max_bytes=MAX_ARCHIVE_BYTES, max_rows=MAX_ROWS, max_columns=MAX_COLUMNS)
+        except MxlError as exc:
+            raise RegistryError(str(exc)) from exc
+    elif suffix == ".xlsx":
+        if load_workbook is None:
+            raise RegistryError("Для чтения реестра необходим openpyxl.")
+        try:
+            if path.stat().st_size > MAX_ARCHIVE_BYTES:
+                raise RegistryError("Файл реестра слишком большой.")
+            with ZipFile(path) as archive:
+                entries = archive.infolist()
+                if sum(item.file_size for item in entries) > MAX_EXPANDED_BYTES:
+                    raise RegistryError("Содержимое реестра слишком большое.")
+                if any(item.flag_bits & 1 for item in entries):
+                    raise RegistryError("Защищённый паролем реестр не поддерживается.")
+            book = load_workbook(path, data_only=False, read_only=True, keep_links=False)
+        except RegistryError:
+            raise
+        except (OSError, BadZipFile, ValueError, KeyError) as exc:
+            raise RegistryError("Не удалось открыть книгу .xlsx. Проверьте файл.") from exc
+        except Exception as exc:
+            raise RegistryError("Не удалось прочитать книгу .xlsx. Проверьте файл.") from exc
+    else:
+        raise RegistryError("Выберите реестр в формате .xlsx или .mxl.")
 
     try:
         candidates = []

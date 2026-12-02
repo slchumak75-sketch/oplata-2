@@ -443,3 +443,27 @@ def test_import_confirmation_describes_manual_deletion_and_period(qt_app, tmp_pa
     assert "Оплаты и другие даты не очищаются" in questions[0]
     assert store.path.read_bytes() == before
     dialog.close()
+
+
+def test_mxl_is_offered_and_opens_standard_preview(qt_app, tmp_path, monkeypatch):
+    from test_registry_mxl import mxl, ROWS
+    store = make_store(tmp_path)
+    path = mxl(tmp_path / 'synthetic.mxl', ROWS)
+    user = User(id='admin-test', name='Тест', pages=list(ALL_PAGES), can_edit=True)
+    save_users([user])
+    window = MainWindow(store, Access(user))
+    window.autosave_on_exit = False
+    before = store.path.read_bytes()
+    seen = []
+    def choose(*args):
+        assert '*.mxl' in args[-1] and '*.xlsx' in args[-1]
+        return str(path), ''
+    monkeypatch.setattr(QFileDialog, 'getOpenFileName', choose)
+    def inspect(dialog):
+        seen.append(dialog.registry)
+        return dialog.DialogCode.Rejected
+    monkeypatch.setattr(RegistryDialog, 'exec', inspect)
+    window._on_load_registry_clicked()
+    assert len(seen) == 1 and len(seen[0].rows) == 4
+    assert store.path.read_bytes() == before
+    window.close()
