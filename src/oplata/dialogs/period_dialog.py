@@ -11,6 +11,7 @@ from datetime import date
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDateEdit,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -74,6 +75,15 @@ class PeriodDialog(QDialog):
         form.addRow("По:", self.to_edit)
         root.addLayout(form)
 
+        root.addWidget(QLabel("Выберите таблицы для очистки:"))
+        self.table_checks = {}
+        for key, title in (("incoming", "Поступления"), ("outgoing", "Оплаты"),
+                           ("kkm", "Отчёты ККМ"), ("suppliers", "Поставщики"),
+                           ("customers", "Покупатели")):
+            box = QCheckBox(title)
+            self.table_checks[key] = box
+            root.addWidget(box)
+
         buttons = QDialogButtonBox()
         ok = buttons.addButton("Очистить", QDialogButtonBox.ButtonRole.AcceptRole)
         cancel = buttons.addButton("Отмена", QDialogButtonBox.ButtonRole.RejectRole)
@@ -106,3 +116,6 @@ class PeriodDialog(QDialog):
             self.from_edit.date().toPython(),
             self.to_edit.date().toPython(),
         )
+
+    def selected_tables(self) -> set[str]:
+        return {key for key, box in self.table_checks.items() if box.isChecked()}

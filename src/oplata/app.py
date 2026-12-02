@@ -68,7 +68,7 @@ from .excelio import (
     export_bases,
     import_bases,
 )
-from .models import AppData, set_year_start_funds
+from .models import AppData, INCOMING, OUTGOING, KIND_INCOME, KIND_SALE, KIND_PAYMENT, set_year_start_funds
 from .registry import (
     REPORT as REGISTRY_REPORT,
     RETURN as REGISTRY_RETURN,
@@ -797,6 +797,8 @@ class MainWindow(QMainWindow):
         переключиться: разносить выписку МИР в базу КОРЕЛИЧИ нельзя.
         """
 
+        if not self.access.can_edit:
+            return
         path, _selected = QFileDialog.getOpenFileName(
             self,
             "Выписка из банка (PDF)",
@@ -884,13 +886,19 @@ class MainWindow(QMainWindow):
             hint=(
                 f"Суммы базы «{BASE_TITLES[self.store.base_key]}» за "
                 "выбранные даты будут удалены. Обе даты включительно. "
-                "Поставщики, покупатели, календарь и права остаются."
+                "Карточки, календарь и права остаются. «Поступления» "
+                "включают оплаты покупателей, «Оплаты» — оплаты поставщикам; "
+                "«Поставщики» очищают поставки, «Покупатели» — реализации."
             ),
         )
         if not dialog.exec():
             return
         day_from, day_to = dialog.period()
-        counts = self._count_in_period(day_from, day_to)
+        selected = dialog.selected_tables()
+        if not selected:
+            QMessageBox.information(self, "Очистка таблиц", "Выберите хотя бы одну таблицу.")
+            return
+        counts = self._count_in_period(day_from, day_to, selected)
         total = sum(counts.values())
         if total == 0:
             QMessageBox.information(
@@ -907,10 +915,17 @@ class MainWindow(QMainWindow):
         if not self._confirm_yes_no(
             "Очистка таблиц",
             f"Удалить суммы с {day_from:%d.%m.%Y} по {day_to:%d.%m.%Y}?",
+
+            "Выбрано: " + ", ".join(title for key, title in (
+                ("incoming", "Поступления"), ("outgoing", "Оплаты"), ("kkm", "Отчёты ККМ"),
+                ("suppliers", "Поставщики"), ("customers", "Покупатели")) if key in selected) + ".\n\n"
             "Будет удалено: операций — "
             f"{counts['operations']}, поступлений кассы — "
             f"{counts['cash']}, сумм прочих видов оплат — "
             f"{counts['other']}, строк отчётов ККМ и возвратов — {counts['kkm']}.\n\n"
+            "Оплаты поставщиков очищаются только при выборе «Оплаты», "
+            "оплаты покупателей — при выборе «Поступления». "
+            "Операции с неизвестным или неоднозначным контрагентом не удаляются.\n\n"
             "Виды оплат остаются: у них обнуляются только суммы "
             "— примечание, ставка НДС и УНП вида не пропадут. "
             "Отменить удаление будет нельзя, но перед очисткой "
@@ -920,7 +935,7 @@ class MainWindow(QMainWindow):
         backups = self._checked_clear_backup(snapshot)
         if backups is None:
             return
-        self._clear_period(day_from, day_to)
+        self._clear_period(day_from, day_to, selected)
         QMessageBox.information(
             self,
             "Очистка таблиц",
@@ -976,67 +991,57 @@ class MainWindow(QMainWindow):
         box.exec()
         return box.clickedButton() is yes
 
-    def _count_in_period(self, day_from, day_to) -> dict[str, int]:
-        """Сколько записей попало в период (для подтверждения)."""
-
-        data = self.store.data
-        return {
-            "operations": sum(
-                1 for item in data.operations if self._in_period(item.date, day_from, day_to)
-            ),
-            "cash": sum(
-                1 for item in data.cash_receipts
-                if self._in_period(item.date, day_from, day_to)
-            ),
-            "other": sum(
-                1 for item in data.other_payments
-                if self._in_period(item.date, day_from, day_to)
-            ),
-            "kkm": sum(
-                1 for item in data.kkm_reports
-                if self._in_period(item.date, day_from, day_to)
-            ),
-        }
+    def _operation_clear_category(self, op):
+        if op.kind == KIND_INCOME:
+            return "suppliers"
+        if op.kind == KIND_SALE:
+            return "customers"
+        if op.kind == KIND_PAYMENT:
+            supplier = any(p.id == op.counterparty_id for p in self.store.data.suppliers)
+            customer = any(p.id == op.counterparty_id for p in self.store.data.customers)
+            if supplier != customer:
+                return "outgoing" if supplier else "incoming"
+        return None
 
     @staticmethod
     def _in_period(iso_day: str, day_from, day_to) -> bool:
-        """Дата записи (ISO-строка) внутри периода включительно."""
-
         if not iso_day or len(iso_day) < 10:
             return False
         return day_from.isoformat() <= iso_day[:10] <= day_to.isoformat()
 
-    def _clear_period(self, day_from, day_to) -> None:
-        """Удалить суммы за период (v0.75.0)."""
-
+    def _count_in_period(self, day_from, day_to, selected=None) -> dict[str, int]:
+        selected = {"incoming", "outgoing", "kkm", "suppliers", "customers"} if selected is None else selected
         data = self.store.data
+        within = lambda item: self._in_period(item.date, day_from, day_to)
+        return {
+            "operations": sum(1 for item in data.operations if within(item) and self._operation_clear_category(item) in selected),
+            "cash": sum(1 for item in data.cash_receipts if within(item) and "incoming" in selected),
+            "other": sum(1 for item in data.other_payments if within(item) and
+                         ("incoming" if item.direction == INCOMING else "outgoing") in selected),
+            "kkm": sum(1 for item in data.kkm_reports if within(item) and "kkm" in selected),
+        }
+
+    def _clear_period(self, day_from, day_to, selected=None) -> None:
+        selected = {"incoming", "outgoing", "kkm", "suppliers", "customers"} if selected is None else selected
+        data = self.store.data
+        within = lambda item: self._in_period(item.date, day_from, day_to)
         removed_ids = {item.id for item in data.operations
-                       if self._in_period(item.date, day_from, day_to)}
-        removed_ids.update(item.id for item in data.kkm_reports
-                           if self._in_period(item.date, day_from, day_to))
-        data.kkm_reports = [item for item in data.kkm_reports
-                            if not self._in_period(item.date, day_from, day_to)]
+                       if within(item) and self._operation_clear_category(item) in selected}
+        if "kkm" in selected:
+            removed_ids.update(item.id for item in data.kkm_reports if within(item))
+            data.kkm_reports = [item for item in data.kkm_reports if not within(item)]
         data.imported_registry_rows = [link for link in data.imported_registry_rows
                                        if link.get("record_id") not in removed_ids]
-        data.operations = [
-            item for item in data.operations
-            if not self._in_period(item.date, day_from, day_to)
-        ]
-        data.cash_receipts = [
-            item for item in data.cash_receipts
-            if not self._in_period(item.date, day_from, day_to)
-        ]
-        # v0.79.0: запись вида оплаты не удаляем — обнуляем сумму.
-        # Запись — это и карточка вида (ставка НДС, УНП, примечание,
-        # отмеченные даты): удали все записи вида за период, и
-        # настройки, набранные руками, пропадут (что и случилось,
-        # когда период накрывал все записи вида).
+        data.operations = [item for item in data.operations if item.id not in removed_ids]
+        if "incoming" in selected:
+            data.cash_receipts = [item for item in data.cash_receipts if not within(item)]
         for item in data.other_payments:
-            if self._in_period(item.date, day_from, day_to):
+            category = "incoming" if item.direction == INCOMING else "outgoing"
+            if within(item) and category in selected:
                 item.amount = "0"
         self.store.save()
         self.refresh_all_views()
-        self._after_registry_import()  # открытые немодальные отчёт и журналы
+        self._after_registry_import()
 
     # -------------------------------------------------- ширины колонок v0.75.0
     def _resizable_views(self) -> list:
@@ -1988,6 +1993,7 @@ class MainWindow(QMainWindow):
             self._apply_base_style()
             self.refresh_all_views()
         # Реестр меняет только разрешённые вкладки и только при праве ввода.
+        self.statement_button.setVisible(self.access.can_edit)
         self.registry_button.setVisible(
             self.access.can_edit
             and bool({IDX_SUPPLIERS, IDX_CUSTOMERS, IDX_KKM} & set(self.access.pages))

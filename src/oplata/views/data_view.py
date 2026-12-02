@@ -63,7 +63,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import local_settings, styles
+from .. import local_settings, styles, updates
+from .. import __version__
 from ..access import (
     BASE_KORELICHI,
     BASE_MIR,
@@ -100,6 +101,7 @@ from ..storage import (
     OTHER_BASE,
     DataStore,
     data_path_for,
+    local_data_dir,
 )
 from ..widgets import (
     AmountLineEdit,
@@ -1249,9 +1251,61 @@ class DataView(QWidget):
                 return row
         return -1
 
+    def _restore_test_mark(self) -> None:
+        owner = local_settings.test_user_id()
+        self.users_table.blockSignals(True)
+        try:
+            for row in range(self.users_table.rowCount()):
+                name = self.users_table.item(row, 0)
+                mark = self.users_table.item(row, self.users_col_test)
+                if name is not None and mark is not None:
+                    checked = str(name.data(Qt.ItemDataRole.UserRole) or "") == owner
+                    mark.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        finally:
+            self.users_table.blockSignals(False)
+
     def _save_users(self) -> None:
         self._test_computer_user = ""
+        published = False
         users = self._collect_users()
+        # Снятие флажка закрепляет проверенную установленную версию.
+        # Настройка не снимается при отмене или ошибке выпуска.
+        if local_settings.is_test_computer() and not self._test_computer_user:
+            current = load_current_user()
+            if current is None or not local_settings.can_publish(current.id):
+                self.users_status_label.setText("Выпуск доступен только пользователю, отметившему тестовый компьютер.")
+                self._restore_test_mark()
+                return
+            answer = QMessageBox.question(
+                self, "Выпустить проверенную версию",
+                f"Выпустить установленную версию {__version__} для остальных компьютеров?\n\n"
+                "Нужен соответствующий архив в папке «Обновления/Тест». "
+                "Другие компьютеры предложат обновление после синхронизации.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._restore_test_mark()
+                return
+            current = load_current_user()
+            window = self.window()
+            if (current is None or not local_settings.can_publish(current.id)
+                    or (hasattr(window, "_config_unlocked") and not window._config_unlocked)):
+                self.users_status_label.setText("Право выпуска изменилось. Выпуск отменён.")
+                self._restore_test_mark()
+                return
+            if self.store.path.parent.resolve() == local_data_dir().resolve():
+                QMessageBox.warning(self, "Выпуск не выполнен", "Открыта локальная база. Для выпуска запустите программу с общей базой Google Диска.")
+                self._restore_test_mark()
+                return
+            try:
+                target = updates.publish_installed_version(self.store.path.parent, __version__)
+            except (updates.UpdateError, OSError) as error:
+                QMessageBox.warning(self, "Выпуск не выполнен", str(error))
+                self._restore_test_mark()
+                return
+            updates.log_event(self.store.path.parent, f"выпущено после тестирования: {target.name}", user=current.name)
+            published = True
         save_users(users)
         # v0.87.0: галочка «Тестовый компьютер» — настройка КОМПЬЮТЕРА,
         # поэтому лежит локально, а не в общем users.json (иначе
@@ -1276,7 +1330,8 @@ class DataView(QWidget):
         if self.on_users_saved is not None:
             self.on_users_saved(users[row])
         self.users_status_label.setText(
-            f"Пользователи сохранены. Текущий пользователь: {users[row].name}"
+            (f"Версия {__version__} выпущена; дождитесь синхронизации Диска. " if published else "")
+            + f"Пользователи сохранены. Текущий пользователь: {users[row].name}"
         )
 
     def _open_mail_settings(self) -> None:
