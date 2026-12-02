@@ -718,7 +718,7 @@ class MainWindow(QMainWindow):
         if not self._registry_ready():
             return
         path, _selected = QFileDialog.getOpenFileName(
-            self, "Выберите реестр документов", "", "Реестр Excel (*.xlsx)"
+            self, "Выберите реестр документов", "", "Реестр Excel и 1С (*.xlsx *.mxl)"
         )
         if not path:
             return
