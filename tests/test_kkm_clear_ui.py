@@ -41,6 +41,7 @@ def test_clear_kkm_and_history_with_confirmation(qt_app, tmp_path, monkeypatch, 
         def __init__(self, *args, **kwargs): pass
         def exec(self): return True
         def period(self): return date(2026, 11, 1), date(2026, 11, 30)
+        def selected_tables(self): return {"incoming", "outgoing", "kkm", "suppliers", "customers"}
 
     monkeypatch.setattr("oplata.app.PeriodDialog", Period)
     def make_copy(*_args):
@@ -86,6 +87,7 @@ def test_clear_kkm_stops_if_backup_fails(qt_app, tmp_path, monkeypatch, mode):
         def __init__(self, *args, **kwargs): pass
         def exec(self): return True
         def period(self): return date(2026, 11, 1), date(2026, 11, 30)
+        def selected_tables(self): return {"incoming", "outgoing", "kkm", "suppliers", "customers"}
     monkeypatch.setattr("oplata.app.PeriodDialog", Period)
     (window._on_clear_tables_clicked if mode == "period" else window._on_clear_base_clicked)()
     assert warnings and "копию базы" in warnings[0]
@@ -109,6 +111,7 @@ def test_clear_kkm_stops_if_database_changed(qt_app, tmp_path, monkeypatch, mode
         def __init__(self, *args, **kwargs): pass
         def exec(self): return True
         def period(self): return date(2026, 11, 1), date(2026, 11, 30)
+        def selected_tables(self): return {"incoming", "outgoing", "kkm", "suppliers", "customers"}
     monkeypatch.setattr("oplata.app.PeriodDialog", Period)
     other = DataStore(store.path, base_key=BASE_MIR)
     other.data.kkm_reports.append(KkmReport(date="2026-11-11", amount="55"))

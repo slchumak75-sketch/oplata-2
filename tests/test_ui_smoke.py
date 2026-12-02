@@ -6156,10 +6156,10 @@ def test_clear_tables_removes_money_only_in_period(qt_app, store, monkeypatch, t
 
     data = store.data
     data.operations = [
-        Operation(date="2026-02-10", amount="100.00"),
-        Operation(date="2026-03-05", amount="200.00"),
-        Operation(date="2026-03-20", amount="300.00"),
-        Operation(date="2026-04-01", amount="400.00"),
+        Operation(kind="Приход", date="2026-02-10", amount="100.00"),
+        Operation(kind="Приход", date="2026-03-05", amount="200.00"),
+        Operation(kind="Приход", date="2026-03-20", amount="300.00"),
+        Operation(kind="Приход", date="2026-04-01", amount="400.00"),
     ]
     data.cash_receipts = [
         CashReceipt(date="2026-03-11", amount="50.00"),
@@ -6194,6 +6194,8 @@ def test_clear_tables_removes_money_only_in_period(qt_app, store, monkeypatch, t
         "period",
         lambda self: (date(2026, 3, 1), date(2026, 3, 31)),
     )
+
+    monkeypatch.setattr(PeriodDialog, "selected_tables", lambda self: {"incoming", "outgoing", "kkm", "suppliers", "customers"})
 
     # 2. Верный пароль, но «Нет» — тоже ничего.
     _ask_password_as(monkeypatch, ("1234", True))

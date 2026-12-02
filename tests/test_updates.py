@@ -387,3 +387,37 @@ def test_shared_signature_covers_all_shared_files(tmp_path, monkeypatch):
     # users.json читается из той же общей папки (conftest подменяет её
     # на временный каталог — сверяем через data_dir, а не жёстким путём).
     assert access.users_path().parent == storage.data_dir()
+
+
+def test_publish_installed_only_exact_version_and_keep_test_archive(tmp_path):
+    test = updates.test_dir(tmp_path)
+    wanted = make_update_zip(test, "1.2.0")
+    make_update_zip(test, "1.3.0")
+    target = updates.publish_installed_version(tmp_path, "1.2.0")
+    assert updates.read_manifest(target).version == "1.2.0"
+    assert wanted.exists()
+    assert updates.publish_installed_version(tmp_path, "1.2.0") == target
+
+
+def test_publish_installed_missing_bad_or_newer_release_never_replaces(tmp_path):
+    test = updates.test_dir(tmp_path)
+    with pytest.raises(updates.UpdateError, match="ровно один"):
+        updates.publish_installed_version(tmp_path, "1.2.0")
+    make_update_zip(test, "1.2.0", manifest={"version": "1.2.0", "setup": "x.exe", "sha256": "0" * 64})
+    with pytest.raises(updates.UpdateError):
+        updates.publish_installed_version(tmp_path, "1.2.0")
+    (test / "Oplata-1.2.0-Update.zip").unlink()
+    make_update_zip(test, "1.2.0")
+    newer = make_update_zip(updates.release_dir(tmp_path), "1.3.0")
+    with pytest.raises(updates.UpdateError, match="более новая"):
+        updates.publish_installed_version(tmp_path, "1.2.0")
+    assert newer.exists()
+    assert len(list(updates.release_dir(tmp_path).glob("*.zip"))) == 1
+
+
+def test_publish_installed_rejects_duplicate_matching_archives(tmp_path):
+    folder = updates.test_dir(tmp_path)
+    make_update_zip(folder, "1.2.0")
+    make_update_zip(folder, "1.2.0", name="other.zip")
+    with pytest.raises(updates.UpdateError, match="ровно один"):
+        updates.publish_installed_version(tmp_path, "1.2.0")

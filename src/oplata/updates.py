@@ -444,3 +444,58 @@ class UpdatePlan:
     info: UpdateInfo
     installer: Path | None = None
     problems: list[str] = field(default_factory=list)
+
+
+def publish_installed_version(base_dir: Path | str, version: str) -> Path:
+    """Выпустить архив установленной версии из «Теста», не подменяя новым.
+
+    Версия и контрольная сумма подтверждают целостность архива, но не
+    удостоверяют, что он идентичен ранее установленным бинарным файлам.
+    """
+    expected = version_tuple(version)
+    if not expected:
+        raise UpdateError("Неизвестна установленная версия программы.")
+    folder = test_dir(base_dir)
+    matches = []
+    for path in sorted(folder.glob("*.zip")):
+        try:
+            info = read_manifest(path)
+        except (UpdateError, OSError):
+            continue
+        if version_tuple(info.version) == expected:
+            matches.append(info)
+    if len(matches) != 1:
+        raise UpdateError(f"В папке «Тест» нужен ровно один архив установленной версии {version}. Поместите его туда и повторите сохранение.")
+    info = matches[0]
+    if len(info.sha256) != 64 or any(c not in "0123456789abcdef" for c in info.sha256):
+        raise UpdateError("В архиве нет корректной контрольной суммы установщика.")
+    try:
+        digest = hashlib.sha256()
+        with zipfile.ZipFile(info.path) as archive, archive.open(info.setup) as source:
+            for block in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(block)
+    except (OSError, KeyError, zipfile.BadZipFile) as error:
+        raise UpdateError(f"Установщик в архиве недоступен: {error}") from error
+    if digest.hexdigest() != info.sha256:
+        raise UpdateError("Контрольная сумма установщика не совпадает. Выпуск отменён.")
+    release = release_dir(base_dir)
+    release.mkdir(parents=True, exist_ok=True)
+    existing = list(release.glob("*.zip"))
+    for old in existing:
+        try:
+            old_info = read_manifest(old)
+        except (UpdateError, OSError) as error:
+            raise UpdateError(f"Невозможно проверить существующий выпуск: {error}") from error
+        if is_newer(old_info.version, version):
+            raise UpdateError("В папке «Выпуск» уже находится более новая версия; замена отменена.")
+        if version_tuple(old_info.version) == expected:
+            if file_sha256(old) == file_sha256(info.path):
+                return old
+            raise UpdateError("Версия уже выпущена в другом архиве; автоматическая замена отменена.")
+    target = release / info.path.name
+    if target.exists():
+        raise UpdateError("Имя архива выпуска уже занято; замена отменена.")
+    _copy_atomic(info.path, target)
+    # Предыдущие выпуски оставляем: они не мешают поиску самой новой
+    # версии и остаются доступны при сбое Диска.
+    return target
