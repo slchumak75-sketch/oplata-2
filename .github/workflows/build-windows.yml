@@ -267,6 +267,10 @@ jobs:
           if (-not $setup) { throw "Installer was not produced" }
           Write-Host "Installer: $($setup.FullName) ($([math]::Round($setup.Length/1MB,1)) MB)"
 
+      - name: Verify existing shared-database shortcut survives installation
+        shell: pwsh
+        run: ./scripts/test_installer_shortcuts.ps1
+
       - name: Pack update ZIP (для обновления через Google Диск)
         shell: pwsh
         env:

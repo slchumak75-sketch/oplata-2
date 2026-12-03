@@ -463,3 +463,22 @@ def test_qt_files_report_finds_libraries_next_to_exe(tmp_path, monkeypatch):
     assert f"pyside6.abi3.dll: {len(pyside_bytes)} байт" in report
     # Контрольная сумма в отчёте — 8 символов: по ней сравнивают файлы.
     assert len(report.split("Qt6Core.dll: ")[1].split(", ")[1].split("\n")[0]) == 8
+
+
+def test_installer_preserves_existing_shortcuts_and_custom_drive_launcher():
+    """Обновление не меняет пользовательский запуск и настройки общей базы."""
+    iss = (ROOT / 'packaging' / 'Oplata.iss').read_text(encoding='utf-8')
+    icons = iss.split('[Icons]', 1)[1].split('[Code]', 1)[0]
+    assert "Check: DesktopShortcutMissing" in icons
+    assert "Check: ShortcutMissing('{group}\\Оплаты — общая база на Google Диске.lnk')" in icons
+    assert "Check: ShortcutMissing('{group}\\{#AppName}.lnk')" in icons
+    assert "{userdesktop}\\Оплаты.lnk" in iss
+    assert "{commondesktop}\\Оплаты.lnk" in iss
+    line = next(line for line in iss.splitlines()
+                if line.startswith('Source:') and 'Start-With-Google-Drive.bat' in line)
+    assert 'onlyifdoesntexist' in line and 'uninsneveruninstall' in line
+    assert '[Run]' not in iss  # ни тихая, ни обычная установка не запускает локальный EXE
+    source = (ROOT / 'src' / 'oplata' / 'views' / 'update_view.py').read_text(encoding='utf-8')
+    assert '"/RESTARTAPPLICATIONS"' not in source
+    assert '"/RESTARTOPLATA"' not in source
+    assert 'запустите программу вручную прежним ярлыком' in source

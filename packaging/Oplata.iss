@@ -80,30 +80,35 @@ Type: files; Name: "{app}\*.dll"
 Source: "{#BuildDir}\Oplata\*"; DestDir: "{app}"; \
     Flags: recursesubdirs createallsubdirs ignoreversion
 Source: "{#BuildDir}\START_HERE_RU.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#BuildDir}\Start-With-Google-Drive.bat"; DestDir: "{app}"; Flags: ignoreversion
+; Существующий BAT может содержать настроенный пользователем путь к базе.
+; При обновлении сохраняем его, а не заменяем стандартным шаблоном.
+Source: "{#BuildDir}\Start-With-Google-Drive.bat"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
+; Пользовательские ярлыки могут запускать общую базу или указывать на
+; особый путь. Обновление никогда не заменяет существующий ярлык.
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; \
+    Check: ShortcutMissing('{group}\{#AppName}.lnk')
 Name: "{group}\Оплаты — общая база на Google Диске"; \
     Filename: "{app}\Start-With-Google-Drive.bat"; \
-    IconFilename: "{app}\{#AppExe}"
+    IconFilename: "{app}\{#AppExe}"; \
+    Check: ShortcutMissing('{group}\Оплаты — общая база на Google Диске.lnk')
 Name: "{group}\Удалить {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Оплаты"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autodesktop}\Оплаты"; Filename: "{app}\{#AppExe}"; \
+    Tasks: desktopicon; Check: DesktopShortcutMissing
 
-[Run]
-; После установки сразу запускаем программу — в том числе после
-; обновления (её закрыл установщик по команде из окна «Обновить»).
-Filename: "{app}\{#AppExe}"; Description: "Запустить {#AppName}"; \
-    Flags: nowait postinstall skipifsilent
-; При обновлении приложение само завершается, поэтому Restart Manager не
-; может его перезапустить. Отдельный запуск только по явному флагу обновления.
-Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent; Check: RestartAfterUpdate
-
+; Автоматический запуск EXE после установки может открыть локальную базу
+; вместо общей. Пользователь запускает программу привычным ярлыком сам.
 [Code]
-function RestartAfterUpdate(): Boolean;
+function ShortcutMissing(const Name: String): Boolean;
 begin
-  Result := (Pos('/restartoplata', Lowercase(GetCmdTail())) > 0) or
-            (Pos('/restartapplications', Lowercase(GetCmdTail())) > 0);
+  Result := not FileExists(ExpandConstant(Name));
+end;
+
+function DesktopShortcutMissing(): Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{userdesktop}\Оплаты.lnk')) and
+            not FileExists(ExpandConstant('{commondesktop}\Оплаты.lnk'));
 end;
 
 // v0.88.1: страховка от «Не найдена указанная процедура».
