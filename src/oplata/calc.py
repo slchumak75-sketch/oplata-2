@@ -390,6 +390,27 @@ def funds_totals(data: AppData, on_date: date) -> FundsTotals:
     )
 
 
+
+def funds_week_totals(data: AppData, on_date: date) -> tuple[Decimal, Decimal]:
+    """Поступления и оплаты за полную календарную неделю выбранной даты.
+
+    Понедельник и воскресенье включительно; данные будущих дней недели
+    тоже учитываются, как и в недельных таблицах. Недатированные записи
+    не относятся к конкретной неделе.
+    """
+    monday = week_monday(on_date)
+    sunday = monday + timedelta(days=6)
+    income = payments = ZERO
+    for day, amount, is_income, _ in _funds_records(data):
+        if day is None or not monday <= day <= sunday:
+            continue
+        if is_income:
+            income += amount
+        else:
+            payments += amount
+    return income, payments
+
+
 def funds_movement(data: AppData, on_date: date, days: int = 1) -> FundsMovement:
     """Журнал движения средств за последние ``days`` дней (v0.22.1).
 
