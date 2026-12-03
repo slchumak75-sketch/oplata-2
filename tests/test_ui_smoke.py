@@ -2098,7 +2098,7 @@ def test_summary_panel_shows_three_blocks_line_by_line(qt_app, store):
     # (v0.16.0) + четыре недели оплаты (v0.22.1: без «на сегодня»).
     # v0.44.0: в блоке «Месяц» три строки (ККМ за вычетом возвратов,
     # реализация и общий итог).
-    assert len(view._values) == len(view._captions) == 4 + 7 + 1 + 3
+    assert len(view._values) == len(view._captions) == 6 + 7 + 1 + 3
     # Блок «Задолженность покупателей» пока пуст (покупателей нет).
     assert view.value_text("cust_total") == "0,00"
     window.close()
@@ -12378,4 +12378,31 @@ def test_config_unlocks_are_dropped_after_five_idle_minutes(qt_app, store, monke
     assert window._config_unlocked is False
     assert window.stack.currentIndex() != IDX_DATA
     window.autosave_on_exit = False
+    window.close()
+
+
+def test_summary_week_and_single_line_debt_labels(qt_app, store):
+    from datetime import date
+    from oplata.app import MainWindow
+    from oplata.models import CashReceipt, OtherPayment, INCOMING, OUTGOING
+    store.data.cash_receipts = [CashReceipt(date='2026-11-09', amount='10'), CashReceipt(date='2026-11-15', amount='20')]
+    store.data.other_payments = [OtherPayment(date='2026-11-14', amount='30', direction=OUTGOING),
+                                 OtherPayment(date='2026-11-16', amount='50', direction=INCOMING)]
+    window = MainWindow(store)
+    window.resize(1366, 768)
+    window.show()
+    view = window.summary_view
+    view.set_date(date(2026, 11, 11))
+    qt_app.processEvents()
+    assert view.value_text('income_week') == '30,00'
+    assert view.value_text('payments_week') == '30,00'
+    assert view.value_text('income') == '0,00'
+    assert view._captions['funds'].styleSheet() == view._captions['balance'].styleSheet()
+    assert view._values['funds'].styleSheet() == view._values['balance'].styleSheet()
+    assert not view._captions['debt_week'].wordWrap()
+    assert not view._captions['cust_total'].wordWrap()
+    for key in ('debt_week', 'cust_total'):
+        caption = view._captions[key]
+        assert caption.width() >= caption.fontMetrics().horizontalAdvance(caption.text())
+        assert caption.geometry().right() < view._values[key].geometry().left()
     window.close()

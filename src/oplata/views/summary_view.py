@@ -67,6 +67,35 @@ VALUE_SAMPLE = "888 888 888,88"
 VALUE_COLUMN_MARGIN = 12
 
 
+class _SingleLineCaption(QLabel):
+    """Подпись в одну строку: уменьшаем шрифт при нехватке ширины."""
+
+    def __init__(self, text: str, base_size: int):
+        super().__init__(text)
+        self._base_size = base_size
+        self.setWordWrap(False)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._fit_text()
+
+    def _fit_text(self):
+        font = self.font()
+        target = self._base_size
+        available = max(1, self.contentsRect().width() - 2)
+        while target > 6:
+            font.setPixelSize(target)
+            if QFontMetrics(font).horizontalAdvance(self.text()) <= available:
+                break
+            target -= 1
+        font.setPixelSize(target)
+        if self.font().pixelSize() != target:
+            self.setFont(font)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_text()
+
+
 class SummaryView(QWidget):
     def __init__(
         self,
@@ -181,6 +210,8 @@ class SummaryView(QWidget):
                 ("funds", "Остаток на счёте"),
                 ("income", "Поступление за день"),
                 ("payments", "Оплаты за день"),
+                ("income_week", "Поступление за неделю"),
+                ("payments_week", "Оплаты за неделю"),
                 ("balance", "Итого остаток"),
             ],
         )
@@ -202,6 +233,7 @@ class SummaryView(QWidget):
                 (f"plan_{index}", f"Оплата неделя {index}")
                 for index in range(1, PLAN_WEEKS + 1)
             ],
+            nowrap=("debt_week",),
         )
         self._separator(content)
 
@@ -211,6 +243,7 @@ class SummaryView(QWidget):
             [
                 ("cust_total", "Задолженность покупателей"),
             ],
+            nowrap=("cust_total",),
         )
         self._separator(content)
 
@@ -286,15 +319,18 @@ class SummaryView(QWidget):
         grid.setVerticalSpacing(1)
         for row, (key, text) in enumerate(rows):
             # v0.43.0: «Итого за месяц» — как «Итого остаток»: жирным.
-            bold = key in {"balance", "month_total"}
-            label = QLabel(text)
-            label.setStyleSheet(
-                f"font-size:{styles.fs_summary(12)}px;"
-                f"{'font-weight:800;' if bold else ''}"
-            )
-            label.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-            )
+            bold = key in {"funds", "balance", "month_total"}
+            if key in {"debt_week", "cust_total"}:
+                label = _SingleLineCaption(text, styles.fs_summary(12))
+            else:
+                label = QLabel(text)
+                label.setStyleSheet(
+                    f"font-size:{styles.fs_summary(12)}px;"
+                    f"{'font-weight:800;' if bold else ''}"
+                )
+                label.setSizePolicy(
+                    QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+                )
             # v0.22.0: панель «Сводка» вдвое у́же, поэтому длинные
             # подписи («Задолженность покупателей») переносятся на
             # вторую строку, а не обрезаются. v0.44.0: подписи из
@@ -450,6 +486,7 @@ class SummaryView(QWidget):
         # v0.22.1: блок «Средства» считается на выбранную дату: остаток
         # на начало дня + поступления дня − оплаты дня.
         funds = calc.funds_totals(data, on_date)
+        week_income, week_payments = calc.funds_week_totals(data, on_date)
         debt = calc.debt_totals(data, on_date, include_archived)
         plan = calc.weekly_payment_plan(
             data, on_date, PLAN_WEEKS, include_archived
@@ -461,6 +498,8 @@ class SummaryView(QWidget):
         self._set_value("funds", funds.funds)
         self._set_value("income", funds.income)
         self._set_value("payments", funds.payments)
+        self._set_value("income_week", week_income)
+        self._set_value("payments_week", week_payments)
         self._set_value("balance", funds.balance)
         # v0.26.5: «Всего задолженность» берётся как в таблице
         # поставщиков — строка «Всего», столбец «Итого» (остаток долга
