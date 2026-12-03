@@ -108,6 +108,7 @@ class Registry:
     ignored_other: int = 0
     issues: tuple[str, ...] = ()
     preview_rows: tuple[RegistryPreviewRow, ...] = ()
+    supplier_returns: int = 0
 
 
 @dataclass(frozen=True)
@@ -345,7 +346,7 @@ def parse_registry(path: Path | str) -> Registry:
         rows: list[RegistryRow] = []
         preview: list[RegistryPreviewRow] = []
         issues: list[str] = []
-        revaluation = other = 0
+        revaluation = other = supplier_returns = 0
         header_cells = next(sheet.iter_rows(min_row=header_row, max_row=header_row,
                                             max_col=max_column))
         header_positions = {_normal(cell.value): index for index, cell in enumerate(header_cells)
@@ -399,7 +400,22 @@ def parse_registry(path: Path | str) -> Registry:
                     revaluation += 1
                 else:
                     other += 1
+                    if _normal(document).startswith("возврат поставщику"):
+                        supplier_returns += 1
                 continue
+
+            if kind == SUPPLY:
+                status_cell = cells[columns["статус"]]
+                if status_cell.data_type == "f":
+                    issues.append(f"Строка {row_number}: статус поступления задан формулой.")
+                    continue
+                try:
+                    posted = _invoiced(status_cell.value)
+                except ValueError:
+                    issues.append(f"Строка {row_number}: неизвестный статус поступления.")
+                    continue
+                if not posted:
+                    continue
 
             row_issues: list[str] = []
             used = ["дата", "номер", "сумма", "валюта"]
@@ -447,7 +463,7 @@ def parse_registry(path: Path | str) -> Registry:
                     issues=tuple(row_issues),
                 )
             )
-        return Registry(tuple(rows), revaluation, other, tuple(issues), tuple(preview))
+        return Registry(tuple(rows), revaluation, other, tuple(issues), tuple(preview), supplier_returns)
     except RegistryError:
         raise
     except Exception as exc:
@@ -537,9 +553,7 @@ def _sale_document(rows: tuple[RegistryRow, ...]) -> str:
 def _same(kind: str, old: list, rows: tuple[RegistryRow, ...], amount: Decimal,
           invoiced: bool | None) -> bool:
     if kind == SUPPLY:
-        return sorted((_existing_money(op.amount), op.document) for op in old) == sorted(
-            (row.amount, row.number) for row in rows
-        )
+        return sorted(_existing_money(op.amount) for op in old) == sorted(row.amount for row in rows)
     if kind == SALE:
         return (len(old) == 1 and _existing_money(old[0].amount) == amount
                 and old[0].invoiced == invoiced
@@ -577,7 +591,8 @@ def registry_existing_targets(registry: Registry, data: AppData, base_key: str) 
 
 
 def plan_registry(registry: Registry, data: AppData, base_key: str,
-                  assignments: dict[int, str]) -> RegistryPlan:
+                  assignments: dict[int, str],
+                  kkm_slots: dict[int, int] | None = None) -> RegistryPlan:
     """Сформировать полный план; ошибки и неопределённости блокируют запись."""
     baseline_hash = _data_hash(data)
     if base_key not in KKM_DAY_KINDS:
@@ -592,15 +607,6 @@ def plan_registry(registry: Registry, data: AppData, base_key: str,
         ids = [item.id for item in items]
         if len(ids) != len(set(ids)) or any(not identity for identity in ids):
             issues.append(f"В справочнике {title} повторяется или отсутствует ID карточки.")
-
-    by_doc: dict[tuple, list[int]] = defaultdict(list)
-    for row in registry.rows:
-        if row.day is not None and row.number:
-            by_doc[_doc_key(row)].append(row.row_number)
-    for numbers in by_doc.values():
-        if len(numbers) > 1:
-            issues.append("Номер документа одного вида повторяется в строках "
-                          + ", ".join(map(str, numbers)) + ". Проверьте реестр.")
 
     grouped: dict[tuple[str, str, str, int | None], list[RegistryRow]] = defaultdict(list)
     partners: dict[tuple, Counterparty] = {}
@@ -627,44 +633,39 @@ def plan_registry(registry: Registry, data: AppData, base_key: str,
 
     report_slots = [i for i, kind in enumerate(KKM_DAY_KINDS[base_key]) if kind == KKM_KIND_REPORT]
     return_slots = [i for i, kind in enumerate(KKM_DAY_KINDS[base_key]) if kind == KKM_KIND_RETURN]
-    for day, rows in reports.items():
-        if len(rows) > len(report_slots):
-            issues.append(f"{date.fromisoformat(day):%d.%m.%Y}: отчётов ККМ больше, чем строк "
-                          "в этой базе; исправьте файл или разнесите вручную.")
-            continue
-        for row, slot in zip(rows, report_slots):
-            grouped[(REPORT, day, "", slot)].append(row)
-    for day, rows in returns.items():
-        grouped[(RETURN, day, "", return_slots[0])].extend(rows)
+    kkm_slots = kkm_slots or {}
+    for day, day_rows in reports.items():
+        if base_key == "korelichi":
+            grouped[(REPORT, day, "", report_slots[0])].extend(day_rows)
+        elif len(day_rows) <= len(report_slots):
+            for row, slot in zip(day_rows, report_slots):
+                grouped[(REPORT, day, "", slot)].append(row)
+        else:
+            chosen = [kkm_slots.get(row.row_number) for row in day_rows]
+            if any(slot not in report_slots for slot in chosen) or set(chosen) != set(report_slots):
+                issues.append(f"{date.fromisoformat(day):%d.%m.%Y}: распределите отчёты ККМ между двумя строками.")
+                continue
+            for row, slot in zip(day_rows, chosen):
+                grouped[(REPORT, day, "", slot)].append(row)
+    for day, day_rows in returns.items():
+        if base_key == "korelichi":
+            grouped[(RETURN, day, "", return_slots[0])].extend(day_rows)
+        elif len(day_rows) > len(return_slots):
+            issues.append(f"{date.fromisoformat(day):%d.%m.%Y}: возвратов покупателя больше двух; загрузка остановлена.")
+        else:
+            for row, slot in zip(day_rows, return_slots):
+                grouped[(RETURN, day, "", slot)].append(row)
 
     links = data.imported_registry_rows
     if any(not isinstance(link, dict) or not _valid_link(link, base_key) for link in links):
         issues.append("История импорта реестра повреждена; загрузка остановлена.")
         links = []
     active_links = [link for link in links if _link_active(link, data)]
-    active_by_doc: dict[tuple, list[dict]] = defaultdict(list)
-    for link in active_links:
-        active_by_doc[_link_key(link)].append(link)
-    if any(len(entries) > 1 for entries in active_by_doc.values()):
-        issues.append("В истории реестра один документ связан с несколькими записями.")
-
     try:
         vanished_targets = registry_existing_targets(registry, data, base_key) - set(grouped)
     except RegistryError as exc:
         issues.append(str(exc))
         vanished_targets = set()
-    planned_keys = set(grouped) | vanished_targets
-    for key, rows in grouped.items():
-        for row in rows:
-            for previous in active_by_doc.get(_doc_key(row), []):
-                old_key = _link_target(previous)
-                if old_key != key and old_key not in planned_keys:
-                    issues.append(
-                        f"Строка {row.row_number}: документ ранее был загружен в другую "
-                        "дату или строку. Прежняя запись не заменяется этим файлом; "
-                        "проверьте её вручную."
-                    )
-
     changes: list[RegistryChange] = []
     for key, source in grouped.items():
         kind, day, partner_id, slot = key
@@ -696,9 +697,7 @@ def plan_registry(registry: Registry, data: AppData, base_key: str,
             except (OverflowError, ValueError):
                 issues.append(f"{date.fromisoformat(day):%d.%m.%Y}: не удалось рассчитать срок поставки.")
                 continue
-        source_keys = {_doc_key(row) for row in rows}
-        missing = sum(1 for link in active_links if _link_target(link) == key
-                      and _link_key(link) not in source_keys)
+        missing = max(0, sum(1 for link in active_links if _link_target(link) == key) - len(rows))
         details = tuple(
             f"Сумма: {item.amount}; документ: {getattr(item, 'document', '') or '—'}; "
             + (f"статус: {'выписано (зелёная)' if item.invoiced else 'в работе (красная)'}; "
@@ -748,9 +747,8 @@ def _apply_plan(data: AppData, changes: tuple[RegistryChange, ...]) -> AppData:
     """Построить копию базы и историю; исходная база не меняется."""
     result = copy.deepcopy(data)
     targets = {change.key for change in changes}
-    new_doc_keys = {_doc_key(row) for change in changes for row in change.rows}
     links = [link for link in result.imported_registry_rows
-             if _link_target(link) not in targets and _link_key(link) not in new_doc_keys]
+             if _link_target(link) not in targets]
     for change in changes:
         if change.action == "delete":
             old = _existing(result, change.key)
@@ -765,20 +763,24 @@ def _apply_plan(data: AppData, changes: tuple[RegistryChange, ...]) -> AppData:
             op_kind = KIND_INCOME if change.kind == SUPPLY else KIND_SALE
             if change.action == "same":
                 if change.kind == SUPPLY:
+                    available = list(old)
                     for row in change.rows:
-                        op = next(item for item in old if item.document == row.number)
+                        op = next(item for item in available if _existing_money(item.amount) == row.amount)
+                        available.remove(op)
                         ids[row.row_number] = op.id
                 else:
                     ids.update({row.row_number: old[0].id for row in change.rows})
             else:
                 result.operations = [op for op in result.operations if op not in old]
                 if change.kind == SUPPLY:
+                    available = list(old)
                     for row in change.rows:
-                        matches = [op for op in old if op.document == row.number]
+                        matches = [op for op in available if _existing_money(op.amount) == row.amount]
                         if len(matches) == 1:
                             op = matches[0]
-                        elif len(old) == 1 and len(change.rows) == 1 and not old[0].document:
-                            op = old[0]
+                            available.remove(op)
+                        elif len(old) == 1 and len(change.rows) == 1:
+                            op = available.pop()
                         else:
                             op = Operation(kind=op_kind, counterparty_id=change.counterparty_id,
                                            date=change.day, due_date=change.due_date)

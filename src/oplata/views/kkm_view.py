@@ -22,7 +22,7 @@ import calendar
 from datetime import date
 from decimal import Decimal
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -118,7 +118,7 @@ class _AmountDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):  # Qt API: имя задано Qt
         super().paint(painter, option, index)
         column = index.column()
-        if column in SEPARATOR_COLUMNS:
+        if column % (COLUMNS_PER_BLOCK + 1) == COLUMNS_PER_BLOCK:
             return
         block = column // (COLUMNS_PER_BLOCK + 1)
         first = _block_first_column(block)
@@ -168,55 +168,42 @@ class KkmView(QWidget):
         root.addLayout(self._build_toolbar())
 
         self.table = QTableWidget()
-        self.table.setColumnCount(COLUMN_COUNT)
-        # Подписи повторяются для каждого ряда; у разделителей их нет.
-        self.table.setHorizontalHeaderLabels(
-            [
-                HEADERS[column % (COLUMNS_PER_BLOCK + 1)]
-                if column not in SEPARATOR_COLUMNS
-                else ""
-                for column in range(COLUMN_COUNT)
-            ]
-        )
+        self._blocks = 3
         self.table.verticalHeader().setVisible(False)
         self.table.setStyleSheet(
             f"QTableWidget{{font-size:{styles.fs(12)}px}}"
             f"{styles.WIDE_SCROLLBAR_ON_TABLE}"
         )
-        # По горизонтали прокрутки нет: месяц делится на три ряда по 10
-        # дней, а ширины колонок считает ``_fit_columns`` (v0.43.0).
-        # v0.47.0: по вертикали прокрутка **появляется, когда месяц не
-        # влезает целиком** (окно в половину экрана): строки больше не
-        # сжимаются ниже ``MIN_ROW_HEIGHT``, и до конца месяца можно
-        # докрутить. В полном экране месяц влезает, и прокрутки нет —
-        # как и было раньше.
         self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         rows_header = self.table.verticalHeader()
         rows_header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         rows_header.setMinimumSectionSize(MIN_ROW_HEIGHT)
-        header = self.table.horizontalHeader()
-        for block in range(BLOCKS):
-            first = _block_first_column(block)
-            header.setSectionResizeMode(
-                first + COL_DATE, QHeaderView.ResizeMode.ResizeToContents
-            )
-            header.setSectionResizeMode(
-                first + COL_KIND, QHeaderView.ResizeMode.ResizeToContents
-            )
-            # «Сумма» не растягивается: ширину считает ``_fit_columns``.
-            header.setSectionResizeMode(
-                first + COL_AMOUNT, QHeaderView.ResizeMode.Fixed
-            )
-        for column in SEPARATOR_COLUMNS:
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-        header.setMinimumSectionSize(8)
+        self._setup_columns(3)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.AllEditTriggers)
         self.table.setItemDelegate(_AmountDelegate(self.table))
         self.table.itemChanged.connect(self._on_item_changed)
+        self.table.viewport().installEventFilter(self)
         root.addWidget(self.table, stretch=1)
 
         self.refresh()
+
+    def _setup_columns(self, blocks: int) -> None:
+        self._blocks = blocks
+        count = blocks * COLUMNS_PER_BLOCK + blocks - 1
+        self.table.setColumnCount(count)
+        self.table.setHorizontalHeaderLabels([
+            HEADERS[column % (COLUMNS_PER_BLOCK + 1)]
+            if column % (COLUMNS_PER_BLOCK + 1) != COLUMNS_PER_BLOCK else ""
+            for column in range(count)
+        ])
+        header = self.table.horizontalHeader()
+        header.setMinimumSectionSize(1)
+        for column in range(count):
+            mode = (QHeaderView.ResizeMode.Fixed if self.store.base_key == "mir"
+                    or column % (COLUMNS_PER_BLOCK + 1) in (COL_AMOUNT, COLUMNS_PER_BLOCK)
+                    else QHeaderView.ResizeMode.ResizeToContents)
+            header.setSectionResizeMode(column, mode)
 
     # ------------------------------------------------------------------- UI
     def _build_toolbar(self) -> QHBoxLayout:
@@ -303,6 +290,8 @@ class KkmView(QWidget):
         остаток — 8–11 дней в зависимости от месяца).
         """
 
+        if self.store.base_key == "mir":
+            return [days[start:start + 6] for start in range(0, len(days), 6)]
         size = len(days)
         per_block = min(DAYS_PER_BLOCK, size)
         blocks = [
@@ -319,12 +308,16 @@ class KkmView(QWidget):
     def _fill_table(self) -> None:
         days = self._month_days()
         blocks = self._day_blocks(days)
+        desired_blocks = len(blocks) if self.store.base_key == "mir" else BLOCKS
+        if desired_blocks != self._blocks:
+            self._setup_columns(desired_blocks)
         kinds = self._day_kinds()
         today = date.today()
         rows = max((len(block) for block in blocks), default=0) * len(kinds)
         self._rebuilding = True
         try:
             self.table.setRowCount(rows)
+            self.table.clearContents()
             for block_index, block in enumerate(blocks):
                 first = _block_first_column(block_index)
                 for day_index, day in enumerate(block):
@@ -361,7 +354,8 @@ class KkmView(QWidget):
             # v0.45.0: поля между рядами **не закрашиваются** — это
             # пустые колонки без данных и без ввода; ряды разделяет
             # обводка, которую рисует делегат.
-            for column in SEPARATOR_COLUMNS:
+            for column in (block * (COLUMNS_PER_BLOCK + 1) + COLUMNS_PER_BLOCK
+                           for block in range(self._blocks - 1)):
                 for row in range(rows):
                     self._put(row, column, "")
         finally:
@@ -378,10 +372,24 @@ class KkmView(QWidget):
         свободное место остаётся справа, поля между рядами не растут.
         """
 
-        self.table.resizeColumnsToContents()
         viewport = self.table.viewport().width()
         if viewport <= 0:
             return
+        if self.store.base_key == "mir":
+            gap = 4
+            usable = max(0, viewport - gap * (self._blocks - 1) - 2)
+            for block in range(self._blocks):
+                width = usable // self._blocks + (1 if block < usable % self._blocks else 0)
+                date_width = max(8, int(width * 0.29))
+                kind_width = max(8, int(width * 0.38))
+                amount_width = max(8, width - date_width - kind_width)
+                first = _block_first_column(block)
+                for column, size in enumerate((date_width, kind_width, amount_width)):
+                    self.table.setColumnWidth(first + column, size)
+                if block < self._blocks - 1:
+                    self.table.setColumnWidth(first + COLUMNS_PER_BLOCK, gap)
+            return
+        self.table.resizeColumnsToContents()
         # v0.47.0: вертикальная полоса прокрутки (она появляется в окне
         # в половину экрана) занимает часть ширины. Если её видимость
         # изменилась, ширины считаются заново — по новому ``viewport``.
@@ -412,6 +420,11 @@ class KkmView(QWidget):
             )
         for column in SEPARATOR_COLUMNS:
             self.table.setColumnWidth(column, gap)
+
+    def eventFilter(self, watched, event):
+        if watched is self.table.viewport() and event.type() == QEvent.Type.Resize:
+            self._fit_columns()
+        return super().eventFilter(watched, event)
 
     def resizeEvent(self, event) -> None:  # Qt API: имя задано Qt
         super().resizeEvent(event)

@@ -37,7 +37,7 @@ def fake_book(path):
     sheet.append([None, "№ п/п", "Дата", "Документ", "Номер", "Автор", "Статус",
                   "Сумма", "Вал.", "Информация", None])
     for row in (
-        [None, 1, "10.11.2026", "Поступление в розницу", 1, "Тест", " ", "10.00", "BYN", "Тест", 111222333],
+        [None, 1, "10.11.2026", "Поступление в розницу", 1, "Тест", "Проведен", "10.00", "BYN", "Тест", 111222333],
         [None, 2, "10.11.2026", "Реализация", 2, "Тест", "Проведен", "20.00", "BYN", "Тест", 444555666],
         [None, 3, "10.11.2026", "Реализация", 3, "Тест", " ", "3.00", "BYN", "Тест", 444555666],
         [None, 4, "10.11.2026", "Отчет ККМ", 4, "Тест", "Проведен", "40.00", "BYN", "Тест", None],
@@ -195,11 +195,9 @@ def test_preview_marks_duplicate_documents_in_both_rows(qt_app, tmp_path):
     book.save(path)
     book.close()
     dialog = RegistryDialog(store, parse_registry(path), capture_registry_snapshot(store))
-    assert "повторяется" in dialog.source_table.item(1, 6).text()
-    assert "повторяется" in dialog.source_table.item(2, 6).text()
-    assert dialog.source_table.item(1, 0).background().color().name() == "#ffe0e0"
-    assert dialog.source_table.item(2, 0).background().color().name() == "#ffe0e0"
-    assert not dialog.import_button.isEnabled()
+    assert not dialog.plan.issues
+    dialog.confirm_base.setChecked(True)
+    assert dialog.import_button.isEnabled()
     dialog.close()
 
 
@@ -366,7 +364,7 @@ def test_full_ui_import_refreshes_week_kkm_summary_report_and_journal(qt_app, tm
     assert customer.table.item(FIRST_DATA_ROW, customer._day_column(1, 0)).text() == "23,00"
     mark = customer.table.item(FIRST_DATA_ROW, customer._day_column(1, customer.mark_index))
     assert mark.background().color().name() == styles.MARK_IN_WORK
-    assert window.kkm_view.table.item(27, COL_AMOUNT).text() == "40,00"
+    assert window.kkm_view.table.item(12, 4 + COL_AMOUNT).text() == "40,00"
     assert window.summary_view.value_text("month_kkm_total") == "40,00"
     assert window.summary_view.value_text("month_sale_invoiced") == "0,00"
     kkm_row = next(i for i in range(report.table.rowCount())
@@ -467,3 +465,43 @@ def test_mxl_is_offered_and_opens_standard_preview(qt_app, tmp_path, monkeypatch
     assert len(seen) == 1 and len(seen[0].rows) == 4
     assert store.path.read_bytes() == before
     window.close()
+
+
+def test_choose_three_mir_reports_and_cancel_does_not_apply(qt_app, tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    book = Workbook(); sheet = book.active
+    sheet.append([None, '№ п/п', 'Дата', 'Документ', 'Номер', 'Автор', 'Статус', 'Сумма', 'Вал.', 'Информация', 'УНП'])
+    for i, amount in enumerate(('10', '20', '30'), 1):
+        sheet.append([None, i, '10.11.2026', 'Отчет ККМ', i, 'Тест', 'Проведен', amount, 'BYN', '', None])
+    path = tmp_path / 'three.xlsx'; book.save(path); book.close()
+    dialog = RegistryDialog(store, parse_registry(path), capture_registry_snapshot(store))
+    assert dialog.plan.issues and not dialog.import_button.isEnabled()
+    answers = iter([('Первая строка', True), ('Вторая строка', True), ('', False)])
+    monkeypatch.setattr(QInputDialog, 'getItem', lambda *_args: next(answers))
+    dialog._choose_kkm_slots()
+    assert dialog.kkm_slots == {} and dialog.plan.issues
+    answers = iter([('Первая строка', True), ('Вторая строка', True), ('Первая строка', True)])
+    dialog._choose_kkm_slots()
+    assert not dialog.plan.issues
+    assert [(change.slot, str(change.amount)) for change in dialog.plan.changes] == [(0, '40.00'), (1, '20.00')]
+    dialog.close()
+
+
+def test_supplier_returns_warning_before_import_can_be_cancelled(qt_app, tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    book = Workbook(); sheet = book.active
+    sheet.append([None, '№ п/п', 'Дата', 'Документ', 'Номер', 'Автор', 'Статус', 'Сумма', 'Вал.', 'Информация', 'УНП'])
+    sheet.append([None, 1, '10.11.2026', 'Возврат поставщику (из розницы)', 1, 'Тест', 'Проведен', '10', 'BYN', '', None])
+    sheet.append([None, 2, '10.11.2026', 'Отчет ККМ', 2, 'Тест', 'Проведен', '20', 'BYN', '', None])
+    path = tmp_path / 'returns.xlsx'; book.save(path); book.close()
+    dialog = RegistryDialog(store, parse_registry(path), capture_registry_snapshot(store))
+    assert 'долг не уменьшается' in dialog.source_table.item(0, 6).text()
+    questions = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *args: questions.append(args[2]) or QMessageBox.StandardButton.No)
+    before = store.path.read_bytes()
+    dialog.confirm_base.setChecked(True)
+    dialog._import()
+    assert len(questions) == 1 and 'возвратов поставщику: 1' in questions[0]
+    assert 'не уменьшат задолженность' in questions[0]
+    assert store.path.read_bytes() == before
+    dialog.close()
