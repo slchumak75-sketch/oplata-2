@@ -1,5 +1,7 @@
 # Run only in an isolated Windows CI runner; never touch real user data.
 $ErrorActionPreference = 'Stop'
+$linkPath = $null
+try {
 $setup = (Get-ChildItem '.\installer\*.exe' | Select-Object -First 1).FullName
 if (-not $setup) { throw 'Installer not found' }
 $root = Join-Path $env:RUNNER_TEMP 'oplata-shortcut-safety'
@@ -17,7 +19,6 @@ $link.TargetPath = $bat
 $link.WorkingDirectory = $app
 $link.Save()
 $before = (Get-FileHash -LiteralPath $linkPath -Algorithm SHA256).Hash
-try {
   $p = Start-Process -FilePath $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/RESTARTOPLATA', '/RESTARTAPPLICATIONS', "/DIR=$app", '/TASKS=desktopicon') -Wait -PassThru
   if ($p.ExitCode -ne 0) { throw "Setup failed: $($p.ExitCode)" }
   if (-not (Test-Path (Join-Path $app 'Oplata.exe'))) { throw 'Application was not installed' }
@@ -27,6 +28,9 @@ try {
   if ($after.TargetPath -ne $bat) { throw 'Desktop shortcut no longer launches the shared database' }
   if (Get-Process -Name 'Oplata' -ErrorAction SilentlyContinue) { throw 'Installer unexpectedly restarted Oplata' }
   Write-Host 'Installer preserves existing shortcut and custom BAT, and does not auto-restart.'
+} catch {
+  Write-Output "::error::Installer shortcut test: $($_.Exception.Message)"
+  throw
 } finally {
-  Remove-Item -LiteralPath $linkPath -Force -ErrorAction SilentlyContinue
+  if ($linkPath) { Remove-Item -LiteralPath $linkPath -Force -ErrorAction SilentlyContinue }
 }
