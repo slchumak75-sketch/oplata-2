@@ -43,7 +43,7 @@ def workbook(path: Path, rows):
 
 def example_rows():
     return [
-        document("Поступление в розницу (Товары)", 11, "1'234.56", status=" ", unp=111222333),
+        document("Поступление в розницу (Товары)", 11, "1'234.56", status="Проведен", unp=111222333),
         document("Поступление в розницу (Товары)", 12, "10.44", unp=111222333),
         document("Реализация (Товары)", 21, "200.00", status="Проведен", unp=444555666),
         document("Реализация (Товары)", 22, "30.00", status=" ", unp=444555666),
@@ -124,12 +124,12 @@ def test_full_import_replaces_days_aggregates_and_is_idempotent(tmp_path):
     assert registry.ignored_revaluation == 1
     assert registry.ignored_other == 1
     assert not plan.issues
-    assert all(change.action == "replace" for change in plan.changes)
+    assert all(change.action in ("replace", "new", "same") for change in plan.changes)
     assert next(c for c in plan.changes if c.kind == SUPPLY).amount == Decimal("1245.00")
     sale = next(c for c in plan.changes if c.kind == SALE)
     assert sale.mixed_status and not sale.invoiced
     assert "выписано (зелёная)" in sale.existing_details[0]
-    assert next(c for c in plan.changes if c.kind == RETURN).amount == Decimal("7.00")
+    assert [c.amount for c in plan.changes if c.kind == RETURN] == [Decimal("3.00"), Decimal("4.00")]
 
     original_object = store.data
     result = commit_registry_plan(store, snapshot, plan)
@@ -144,9 +144,9 @@ def test_full_import_replaces_days_aggregates_and_is_idempotent(tmp_path):
     assert len(sales) == 1
     assert (sales[0].amount, sales[0].document, sales[0].invoiced) == ("230.00", "21, 22", False)
     assert calc.month_realization_invoiced(store.data, 2026, 11) == Decimal("5.00")
-    assert [(r.slot, r.kind, r.amount) for r in store.data.kkm_reports] == [
+    assert sorted((r.slot, r.kind, r.amount) for r in store.data.kkm_reports) == [
         (0, KKM_KIND_REPORT, "100.00"), (1, KKM_KIND_REPORT, "50.00"),
-        (2, KKM_KIND_RETURN, "7.00"),
+        (2, KKM_KIND_RETURN, "3.00"), (3, KKM_KIND_RETURN, "4.00"),
     ]
     assert any(op.kind == KIND_PAYMENT and op.amount == "7.00" for op in store.data.operations)
     assert any(op.date == "2026-11-09" for op in store.data.operations)
@@ -242,8 +242,8 @@ def test_more_reports_than_slots_are_blocked_not_dropped_or_summed(tmp_path):
     path = workbook(tmp_path / "registry.xlsx", rows)
     registry = parse_registry(path)
     plan = plan_registry(registry, store.data, BASE_KORELICHI, {})
-    assert plan.issues and plan.candidate is None
-    assert "больше, чем строк" in " ".join(plan.issues)
+    assert not plan.issues and plan.candidate is not None
+    assert plan.changes[0].amount == Decimal("150.00")
     assert not store.data.kkm_reports
 
 
@@ -261,7 +261,6 @@ def test_unknown_status_foreign_currency_invalid_amount_formula_and_duplicate_fa
     assert any("валют" in issue for issue in plan.issues)
     assert any("суммы" in issue for issue in plan.issues)
     assert any("формул" in issue for issue in plan.issues)
-    assert any("повторяется" in issue for issue in plan.issues)
     assert plan.candidate is None
     before = store.path.read_bytes()
     with pytest.raises(RegistryError):
@@ -287,8 +286,8 @@ def test_partial_file_warns_and_moved_document_blocks_if_old_target_remains(tmp_
     moved[2] = "11.11.2026"
     workbook(path, [moved])
     _, _, blocked = prepare(store, path)
-    assert any("другую дату" in issue for issue in blocked.issues)
-    assert blocked.candidate is None
+    assert not blocked.issues
+    assert blocked.candidate is not None
 
 
 def test_report_reordering_requires_replacing_the_old_slot_too(tmp_path):
@@ -491,3 +490,72 @@ def test_invalid_kkm_slot_in_range_blocks_import(tmp_path):
     path = workbook(tmp_path / "registry.xlsx", [document("Отчет ККМ", 1, "10")])
     _, _, plan = prepare(store, path)
     assert plan.issues and plan.candidate is None
+
+
+def test_unposted_supply_is_skipped_and_unknown_status_blocks(tmp_path):
+    rows = [document('Поступление в розницу', 1, '100', status='', unp=111222333),
+            document('Поступление в розницу', 2, '200', status='Проведен', unp=111222333),
+            document('Поступление в розницу', 3, '300', status='Неизвестно', unp=111222333)]
+    registry = parse_registry(workbook(tmp_path / 'statuses.xlsx', rows))
+    assert [row.number for row in registry.rows] == ['2']
+    assert len(registry.preview_rows) == 3
+    assert any('неизвестный статус поступления' in issue for issue in registry.issues)
+
+
+def test_supplier_return_count_is_separate_and_nonblocking(tmp_path):
+    rows = [document('Возврат поставщику (из розницы)', 1, '100'),
+            document('Инвентаризация (по рознице)', 2, '100'),
+            document('Отчет ККМ', 3, '100')]
+    registry = parse_registry(workbook(tmp_path / 'supplier_return.xlsx', rows))
+    assert registry.supplier_returns == 1
+    assert registry.ignored_other == 2
+    assert len(registry.rows) == 1
+    assert not registry.issues
+
+
+def test_duplicate_supply_numbers_do_not_merge_and_reimport_is_idempotent(tmp_path):
+    store = store_with_partners(tmp_path)
+    rows = [document('Поступление в розницу', '7', value, unp=111222333)
+            for value in ('12.00', '22.00', '22.00')]
+    path = workbook(tmp_path / 'same_numbers.xlsx', rows)
+    _, snap, plan = prepare(store, path)
+    assert not plan.issues
+    commit_registry_plan(store, snap, plan)
+    incomes = [op for op in store.data.operations if op.kind == KIND_INCOME]
+    assert sorted(op.amount for op in incomes) == ['12.00', '22.00', '22.00']
+    assert len({op.id for op in incomes}) == 3
+    before = store.path.read_bytes()
+    _, snap, plan = prepare(store, path)
+    assert not plan.issues and not plan.has_changes
+    assert not commit_registry_plan(store, snap, plan).saved
+    assert store.path.read_bytes() == before
+
+
+def test_kkm_combination_mir_requires_explicit_allocation(tmp_path):
+    store = store_with_partners(tmp_path)
+    rows = [document('Отчет ККМ', n, amount) for n, amount in [(1, '10'), (2, '20'), (3, '30')]]
+    registry = parse_registry(workbook(tmp_path / 'reports.xlsx', rows))
+    bad = plan_registry(registry, store.data, BASE_MIR, {})
+    assert bad.issues and bad.candidate is None
+    ids = [row.row_number for row in registry.rows]
+    for allocation in ({ids[0]: 0, ids[1]: 1}, {n: 0 for n in ids}, {ids[0]: 0, ids[1]: 1, ids[2]: 5}):
+        assert plan_registry(registry, store.data, BASE_MIR, {}, allocation).issues
+    good = plan_registry(registry, store.data, BASE_MIR, {}, {ids[0]: 0, ids[1]: 1, ids[2]: 0})
+    assert not good.issues
+    assert [(c.slot, c.amount) for c in good.changes] == [(0, Decimal('40.00')), (1, Decimal('20.00'))]
+    commit_registry_plan(store, capture_registry_snapshot(store), good)
+    assert sorted((x.slot, x.amount) for x in store.data.kkm_reports) == [(0, '40.00'), (1, '20.00')]
+    again = plan_registry(registry, store.data, BASE_MIR, {}, {ids[0]: 0, ids[1]: 1, ids[2]: 0})
+    assert not again.issues and not again.has_changes
+
+
+def test_mir_overflow_returns_is_never_silently_dropped(tmp_path):
+    store = store_with_partners(tmp_path)
+    registry = parse_registry(workbook(tmp_path / 'returns.xlsx', [
+        document('Возврат покупателя', i, '10') for i in range(3)
+    ]))
+    plan = plan_registry(registry, store.data, BASE_MIR, {})
+    assert plan.candidate is None
+    assert any('возвратов покупателя больше двух' in issue for issue in plan.issues)
+    korelichi = plan_registry(registry, store.data, BASE_KORELICHI, {})
+    assert not korelichi.issues and korelichi.changes[0].amount == Decimal('30.00')

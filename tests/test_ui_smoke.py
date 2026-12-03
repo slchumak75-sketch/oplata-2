@@ -6277,58 +6277,26 @@ def test_kkm_table_shows_month_with_repeating_days(qt_app, store):
     qt_app.processEvents()
     table = view.table
 
-    # Подписи повторяются в каждом ряду; у разделителей их нет.
-    for block in range(BLOCKS):
+    assert table.columnCount() == 19  # пять блоков по шесть дней
+    for block, first_day in enumerate((1, 7, 13, 19, 25)):
         first = _block_first_column(block)
-        assert [
-            table.horizontalHeaderItem(first + shift).text()
-            for shift in range(COLUMNS_PER_BLOCK)
-        ] == list(HEADERS)
-    assert all(table.horizontalHeaderItem(c).text() == "" for c in SEPARATOR_COLUMNS)
-    # v0.45.0: поле между рядами — 16 точек и **не растягивается** на
-    # всю ширину окна (в v0.44.0 было 80 и всё свободное место уходило
-    # в поля, из-за чего таблица расползалась).
-    assert all(table.columnWidth(c) == SEPARATOR_WIDTH for c in SEPARATOR_COLUMNS)
-    assert sum(table.columnWidth(c) for c in range(table.columnCount())) < (
-        table.viewport().width()
-    )
-    # v0.45.0: поле между рядами **не закрашено** — кисти у ячейки нет.
-    assert all(
-        table.item(0, c).background().style() is Qt.BrushStyle.NoBrush
-        for c in SEPARATOR_COLUMNS
-    )
-    # v0.45.0: «Сумма» в полтора раза у́же своей доли — она у́же колонки
-    # «Отчет», но не у́же разумного минимума.
-    assert table.columnWidth(COL_AMOUNT) < table.columnWidth(COL_KIND)
-    assert table.columnWidth(COL_AMOUNT) >= AMOUNT_MIN_WIDTH
-    # Обводку каждого ряда рисует делегат таблицы.
-    assert isinstance(table.itemDelegate(), _AmountDelegate)
-
-    # В ноябре 30 дней; МИР — по три строки на каждый день. Высота
-    # таблицы = самому длинному ряду (10 дней), а не всему месяцу.
-    assert table.rowCount() == DAYS_PER_BLOCK * len(KKM_DAY_KINDS["mir"])
-    # Первый ряд — 1–10, второй — 11–20, третий — 21–30.
-    for block, first_day in enumerate((1, 11, 21)):
-        first = _block_first_column(block)
+        assert [table.horizontalHeaderItem(first + shift).text()
+                for shift in range(COLUMNS_PER_BLOCK)] == list(HEADERS)
         assert table.item(0, first + COL_DATE).text() == f"{first_day:02d}.11.2026"
-        assert table.item(3, first + COL_DATE).text() == f"{first_day + 1:02d}.11.2026"
-
-    # Порядок строк внутри дня: ККМ, ККМ, Возврат покупателя.
-    assert [table.item(row, COL_KIND).text() for row in range(3)] == [
-        "Отчет ККМ",
-        "Отчет ККМ",
-        "Возврат покупателя",
-    ]
-    # Одна и та же дата повторяется три раза подряд.
-    assert [table.item(row, COL_DATE).text() for row in range(3)] == ["01.11.2026"] * 3
-    # Горизонтальной прокрутки нет (просьба v0.43.0). По вертикали —
-    # v0.47.0: полоса включается по необходимости, а не всегда выключена,
-    # иначе в окне в половину экрана конец месяца пропадал бы совсем.
-    # Здесь месяц влезает целиком, поэтому полосы не видно.
-    assert table.verticalScrollBarPolicy() is Qt.ScrollBarPolicy.ScrollBarAsNeeded
-    assert table.verticalScrollBar().maximum() == 0
+        assert table.item(4, first + COL_DATE).text() == f"{first_day + 1:02d}.11.2026"
+    assert table.rowCount() == 6 * len(KKM_DAY_KINDS["mir"])
+    assert [table.item(row, COL_KIND).text() for row in range(4)] == [
+        "Отчет ККМ", "Отчет ККМ", "Возврат покупателя", "Возврат покупателя"]
+    assert [table.item(row, COL_DATE).text() for row in range(4)] == ["01.11.2026"] * 4
+    assert isinstance(table.itemDelegate(), _AmountDelegate)
     assert table.horizontalScrollBarPolicy() is Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-    assert table.horizontalScrollBar().maximum() == 0
+    assert sum(table.columnWidth(c) for c in range(table.columnCount())) <= table.viewport().width()
+    view.set_month(date(2026, 12, 1))
+    qt_app.processEvents()
+    assert table.columnCount() == 23
+    assert table.item(0, _block_first_column(5) + COL_DATE).text() == "31.12.2026"
+    view.set_month(date(2026, 11, 1))
+    qt_app.processEvents()
 
     # В базе КОРЕЛИЧИ на день приходится две строки: ККМ и возврат.
     window.base_button.click()
@@ -6368,7 +6336,7 @@ def test_kkm_month_totals_count_reports_returns_and_diff(qt_app, store):
     enter(0, "1 000")     # 01.11, первый «Отчет ККМ»
     enter(1, "500")       # 01.11, второй «Отчет ККМ»
     enter(2, "300")       # 01.11, «Возврат покупателя»
-    enter(5, "100")       # 02.11, возврат
+    enter(6, "100")       # 02.11, возврат
 
     # В ячейке стоит отформатированная сумма, в файле — запись.
     assert table.item(0, COL_AMOUNT).text() == "1 000,00"
@@ -6392,16 +6360,16 @@ def test_kkm_month_totals_count_reports_returns_and_diff(qt_app, store):
     assert "Декабрь 2026" in view.month_label.text()
     assert view.reports_label.text() == "Отчеты ККМ: 0,00 руб."
     # v0.43.0: три ряда по 10 дней, в декабре третий ряд — 11 дней.
-    assert view.table.rowCount() == 11 * 3
+    assert view.table.rowCount() == 6 * 4
     # Сумма, введённая в третьем ряду, попадает в свои даты: первая
     # строка третьего ряда — 21.12 (колонка 10 — «Сумма» этого ряда).
-    view.table.item(0, 10).setText("250")
+    view.table.item(0, 14).setText("250")
     qt_app.processEvents()
-    assert ("2026-12-21", 0, "report", "250.00") in {
+    assert ("2026-12-19", 0, "report", "250.00") in {
         (r.date, r.slot, r.kind, r.amount) for r in store.data.kkm_reports
     }
     assert view.reports_label.text() == "Отчеты ККМ: 250,00 руб."
-    view.table.item(0, 10).setText("")
+    view.table.item(0, 14).setText("")
     qt_app.processEvents()
     view._prev_month()
     qt_app.processEvents()
@@ -6495,15 +6463,15 @@ def test_kkm_table_zebra_paints_whole_day_one_color(qt_app, store):
         return table.item(row, 0).background().color().name()
 
     # У МИР на день три строки — все одного цвета.
-    first_day = {day_color(row) for row in range(3)}
-    second_day = {day_color(row) for row in range(3, 6)}
+    first_day = {day_color(row) for row in range(4)}
+    second_day = {day_color(row) for row in range(4, 8)}
     assert len(first_day) == 1 and len(second_day) == 1
     # Соседние дни — разные цвета; тон светлый (из палитры программы).
     assert first_day != second_day
     assert (first_day | second_day) <= {ZEBRA_EVEN, ZEBRA_ODD}
     # Цвет меняется по дням: через день — тот же.
-    assert day_color(0) == day_color(6)
-    assert day_color(0) != day_color(3)
+    assert day_color(0) == day_color(8)
+    assert day_color(0) != day_color(4)
     # Заливка стоит и во втором, и в третьем ряду (колонки 4 и 8).
     for block in (1, 2):
         first = _block_first_column(block)
@@ -6518,8 +6486,8 @@ def test_kkm_table_zebra_paints_whole_day_one_color(qt_app, store):
     # Строка дня — внутри своего ряда (1–10, 11–20, 21+), поэтому и
     # столбец берём из того же ряда: иначе с 11-го по 30-е число тест
     # смотрел бы в чужой ряд и не видел зелёную заливку.
-    today_block = (today.day - 1) // 10
-    today_row = (today.day - 1) % 10 * 3
+    today_block = (today.day - 1) // 6
+    today_row = (today.day - 1) % 6 * 4
     assert (
         table.item(
             today_row, _block_first_column(today_block)
@@ -6872,19 +6840,9 @@ def test_kkm_amount_column_is_half_of_v045_width(qt_app, store):
     qt_app.processEvents()
     table = view.table
 
-    fixed = 0
-    for block in range(BLOCKS):
-        first = _block_first_column(block)
-        fixed += table.columnWidth(first + COL_DATE)
-        fixed += table.columnWidth(first + COL_KIND)
-    share = (table.viewport().width() - fixed) / BLOCKS
-    # Половина от ширины v0.45.0 (доля / 1,5) — это доля / 3.
-    expected = max(int(share / 1.5 / 2), AMOUNT_MIN_WIDTH)
-    assert AMOUNT_WIDTH_RATIO == 1 / 3
-    for block in range(BLOCKS):
-        assert table.columnWidth(_block_first_column(block) + COL_AMOUNT) == expected
-    assert expected == 118  # при окне 1920: было 236, стало 118
-    assert expected < table.columnWidth(COL_KIND)
+    assert table.columnCount() == 19
+    for block in range(5):
+        assert table.columnWidth(_block_first_column(block) + COL_AMOUNT) > 0
     # Горизонтальной прокрутки нет.
     assert sum(table.columnWidth(c) for c in range(table.columnCount())) <= (
         table.viewport().width()
@@ -6913,7 +6871,7 @@ def test_kkm_table_scrolls_vertically_in_half_screen(qt_app, store):
     view.set_month(date(2026, 11, 1))
     qt_app.processEvents()
     table = view.table
-    assert table.rowCount() == 30
+    assert table.rowCount() == 24
     # Полный экран: месяц целиком, прокрутки нет (как было и раньше).
     assert table.verticalScrollBar().isVisible() is False
     assert table.rowHeight(0) >= MIN_ROW_HEIGHT

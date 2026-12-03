@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 import re
 
@@ -72,6 +73,7 @@ class RegistryDialog(QDialog):
         self.guard = guard
         self.on_imported = on_imported
         self.targets: dict[int, QComboBox] = {}
+        self.kkm_slots: dict[int, int] = {}
         self.changed = False
         self.plan = None
         self.setWindowTitle("Загрузка реестра — предпросмотр")
@@ -105,6 +107,14 @@ class RegistryDialog(QDialog):
         self.confirm_base.toggled.connect(self._refresh_enabled)
         root.addWidget(self.confirm_base)
         buttons = QHBoxLayout()
+        self.kkm_button = QPushButton("Распределить отчёты ККМ")
+        self.kkm_button.clicked.connect(self._choose_kkm_slots)
+        report_counts = Counter(row.day for row in registry.rows
+                                if row.kind == REPORT and row.day is not None)
+        self.kkm_button.setVisible(snapshot.base_key == "mir" and any(
+            count > 2 for count in report_counts.values()
+        ))
+        buttons.addWidget(self.kkm_button)
         buttons.addStretch(1)
         cancel = QPushButton("Отмена")
         cancel.clicked.connect(self.reject)
@@ -226,11 +236,34 @@ class RegistryDialog(QDialog):
             parts.append("было: " + " | ".join(change.existing_details))
         return "; ".join(parts)
 
+    def _choose_kkm_slots(self) -> None:
+        grouped = {}
+        for row in self.registry.rows:
+            if row.kind == REPORT and row.day is not None:
+                grouped.setdefault(row.day, []).append(row)
+        selection = dict(self.kkm_slots)
+        for day, rows in sorted(grouped.items()):
+            if len(rows) <= 2:
+                continue
+            for index, row in enumerate(rows):
+                choices = ("Первая строка", "Вторая строка")
+                amount = fmt_money_plain(row.amount) if row.amount is not None else "ошибка суммы"
+                choice, accepted = QInputDialog.getItem(
+                    self, "Распределение отчётов ККМ",
+                    f"{day:%d.%m.%Y}: отчёт {index + 1} из {len(rows)}, сумма {amount}.\n"
+                    "В какую строку добавить этот отчёт?",
+                    choices, selection.get(row.row_number, min(index, 1)), False)
+                if not accepted:
+                    return
+                selection[row.row_number] = choices.index(choice)
+        self.kkm_slots = selection
+        self._rebuild_plan()
+
     def _rebuild_plan(self) -> None:
         assignments = {number: str(combo.currentData() or "")
                        for number, combo in self.targets.items()}
         self.plan = plan_registry(self.registry, self.store.data,
-                                  self.snapshot.base_key, assignments)
+                                  self.snapshot.base_key, assignments, self.kkm_slots)
         row_messages: dict[int, list[str]] = {number: [] for number in self._preview_indexes}
         global_issues = []
         relevant = {row.row_number: row for row in self.registry.rows}
@@ -280,8 +313,17 @@ class RegistryDialog(QDialog):
                                f"станет {fmt_money_plain(change.amount)}"
                                + (" (сумма документов)" if len(change.rows) > 1 else ""))
             note = "\n".join(part for part in (message, replacement) if part)
+            if change is not None and change.kind in (REPORT, RETURN):
+                group_number = change.slot + 1 if change.kind == REPORT else change.slot - 1
+                if self.snapshot.base_key == "korelichi":
+                    group_number = 1
+                allocation = f"Строка {group_number}" + (" · сумма нескольких документов" if len(change.rows) > 1 else "")
+                note = "\n".join(part for part in (note, allocation) if part)
             if not note and source.row_number not in relevant:
-                note = "Не загружается"
+                if source.values[2].strip().casefold().startswith("возврат поставщику"):
+                    note = "Возврат поставщику не разносится; долг не уменьшается"
+                else:
+                    note = "Не загружается"
             if combo is not None and combo.currentData():
                 detail = f"Карточка: {combo.currentText()}. " + detail
             self._cell(self.source_table, index, CHECK_COLUMN, note, message or detail)
@@ -332,6 +374,10 @@ class RegistryDialog(QDialog):
                 "Оплаты и другие даты не очищаются.\n"
                 "Перед записью программа создаст копию текущей базы."
             )
+            if self.registry.supplier_returns:
+                question += (f"\n\nВнимание: возвратов поставщику: {self.registry.supplier_returns}. "
+                             "Они не будут разнесены и не уменьшат задолженность. "
+                             "Остальные документы загрузятся.")
             if missing:
                 question += f"\n\nВнимание: ранее загруженных документов, отсутствующих в этом файле: {missing}."
             if archived:

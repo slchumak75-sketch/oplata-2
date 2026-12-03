@@ -300,7 +300,7 @@ KKM_KIND_TITLES = {
 # Сколько строк и в каком порядке приходится на один день каждой базы:
 # МИР — два отчёта ККМ и один возврат; КОРЕЛИЧИ — отчёт и возврат.
 KKM_DAY_KINDS = {
-    "mir": (KKM_KIND_REPORT, KKM_KIND_REPORT, KKM_KIND_RETURN),
+    "mir": (KKM_KIND_REPORT, KKM_KIND_REPORT, KKM_KIND_RETURN, KKM_KIND_RETURN),
     "korelichi": (KKM_KIND_REPORT, KKM_KIND_RETURN),
 }
 
