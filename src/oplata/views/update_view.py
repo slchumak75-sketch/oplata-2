@@ -320,6 +320,8 @@ class UpdateDialog(QDialog):
                 "баз и настроек вне синхронизируемой папки. Попытка "
                 "автоматической копии относится только к текущей базе, "
                 "не включает настройки и может не удаться.\n\n"
+                "После установки запустите программу вручную прежним ярлыком "
+                "общей базы на Google Диске.\n\n"
                 "Если Windows покажет предупреждение — нажмите «Подробнее → "
                 "Выполнить в любом случае»."
             ),
@@ -357,8 +359,6 @@ class UpdateDialog(QDialog):
             str(installer),
             "/SILENT",
             "/CLOSEAPPLICATIONS",
-            "/RESTARTAPPLICATIONS",
-            "/RESTARTOPLATA",
         ]
         subprocess.Popen(args)  # noqa: S603 - путь наш, из проверенного архива
         window = self.parent()

@@ -64,6 +64,8 @@ RE_DOC = re.compile(
     rf"(?P<rest>.*)$"
 )
 RE_AMOUNTS = re.compile(rf"^({AMOUNT})\s+({AMOUNT})$")
+# В некоторых PDF дебет и кредит расположены на соседних отдельных строках.
+RE_SINGLE_AMOUNT = re.compile(rf"^({AMOUNT})$")
 # v0.64.0: у платежей в бюджет перед суммами стоит **код платежа**
 # (в шапке файла есть колонка «Код пл. в бюдж»): «00101 300,00 0,00»
 # — это код 00101, оплата 300,00 и поступление 0,00. Раньше код
@@ -498,10 +500,13 @@ def parse_statement_text(text: str) -> Statement:
     outgoing = Decimal("0")
     in_purpose = False  # идёт многострочное «Назначение платежа»
     started = False  # начали ли читать операцию
+    pending_amount: Decimal | None = None
 
     def finish(operation_date: str) -> None:
         """Закрыть операцию: всё, что собрали, уходит в строку."""
-        nonlocal unp, account, name, purpose, incoming, outgoing, in_purpose, started
+        nonlocal unp, account, name, purpose, incoming, outgoing, in_purpose, started, pending_amount
+        if pending_amount is not None:
+            raise StatementError("Суммы операции в выписке разбиты или неполны; проверьте файл.")
         if not started:
             return
         text = " ".join(" ".join(purpose).split())
@@ -560,6 +565,20 @@ def parse_statement_text(text: str) -> Statement:
             # Колонтитул страницы. Пропускаем явно: при разрыве
             # страницы он может встать между суммами и наименованием,
             # и тогда ссылка ушла бы в название контрагента.
+            continue
+
+        # Оба значения должны следовать непосредственно друг за другом:
+        # не угадываем вторую сумму и не подставляем ноль при обрыве.
+        if pending_amount is not None:
+            if not (match := RE_SINGLE_AMOUNT.fullmatch(line)):
+                raise StatementError("Суммы операции в выписке разбиты или неполны; проверьте файл.")
+            outgoing = pending_amount
+            incoming = parse_amount(match.group(1))
+            pending_amount = None
+            continue
+
+        if started and unp and (match := RE_SINGLE_AMOUNT.fullmatch(line)):
+            pending_amount = parse_amount(match.group(1))
             continue
 
         if match := RE_DOC.match(line):
