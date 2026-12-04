@@ -2084,10 +2084,14 @@ class MainWindow(QMainWindow):
     def open_operations_journal(self, kind: str, counterparty_id: str) -> None:
         """Окно «Операции контрагента» по кнопке «Операции и долги»."""
 
-        # v0.27.3: открытые раньше журналы сворачиваем — иначе они
-        # перекрывают друг друга и не видно, чей журнал открыт последним.
-        for previous in self._journal_dialogs:
-            if previous.isVisible():
+        # Без права ввода закрываем предыдущий журнал: на панели задач
+        # не остаются свёрнутые окна. При праве ввода сохраняем сворачивание.
+        read_only = not self.access.can_edit
+        for previous in list(self._journal_dialogs):
+            if read_only:
+                if not previous.close():
+                    return
+            elif previous.isVisible():
                 previous.showMinimized()
         dialog = OperationsJournalDialog(
             self.store,
@@ -2097,6 +2101,9 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         dialog.show()  # немодально: журнал часто смотрят рядом с таблицами
+        if read_only:
+            dialog.raise_()
+            dialog.activateWindow()
         self._journal_dialogs.append(dialog)
         dialog.finished.connect(
             lambda *_: self._forget_journal_dialog(dialog)
