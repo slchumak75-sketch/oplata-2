@@ -307,6 +307,40 @@ def main(argv: list[str] | None = None) -> int:
     app.setStyle(styles.NoFocusFrameStyle())
     app.setStyleSheet(styles.APP_STYLESHEET)
 
+    # Блокировка локальна для этого пользователя Windows, не на Диске:
+    # разные компьютеры по-прежнему могут открывать общую базу.
+    from PySide6.QtCore import QLockFile
+    from PySide6.QtWidgets import QMessageBox
+    from .storage import local_data_dir
+
+    try:
+        lock_dir = local_data_dir()
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(lock_dir / "oplata-instance.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            if lock.error() == QLockFile.LockError.LockFailedError:
+                message = "Программа «Оплаты» уже открыта на этом компьютере. Переключитесь на открытое окно."
+            else:
+                message = "Не удалось проверить, открыта ли программа. Проверьте доступ к локальной папке настроек."
+            QMessageBox.warning(None, "Оплаты", message)
+            return 1
+    except OSError:
+        QMessageBox.warning(None, "Оплаты", "Не удалось открыть локальную папку настроек. Программа не запущена.")
+        return 1
+
+    try:
+        return _run_application(app, argv, QTimer, MainWindow, DataStore,
+                                DataUnavailableError, load_active_base, shared_dir_candidate,
+                                Access, disable_item_focus, disable_selection_color,
+                                __app_name__, __version__)
+    finally:
+        lock.unlock()
+
+
+def _run_application(app, argv, QTimer, MainWindow, DataStore, DataUnavailableError,
+                     load_active_base, shared_dir_candidate, Access,
+                     disable_item_focus, disable_selection_color, __app_name__, __version__):
     # Сначала копирование, затем чтение роли. Иначе чтение пользователей
     # могло создать users.json с настройками по умолчанию в пустой общей
     # папке ещё до предложения перенести настоящий файл пользователей.

@@ -12406,3 +12406,53 @@ def test_summary_week_and_single_line_debt_labels(qt_app, store):
         assert caption.width() >= caption.fontMetrics().horizontalAdvance(caption.text())
         assert caption.geometry().right() < view._values[key].geometry().left()
     window.close()
+
+
+def test_buyer_only_previous_journal_closes(qt_app, store):
+    from PySide6.QtWidgets import QLabel
+    from oplata.access import Access, User, IDX_CUSTOMERS
+    from oplata.app import MainWindow
+    store.data.customers = [Counterparty(name='Первый тест'), Counterparty(name='Второй тест')]
+    window = MainWindow(store, Access(User(id='buyer-test', name='Тест', pages=[IDX_CUSTOMERS])))
+    window.autosave_on_exit = False
+    window.show()
+    window.open_operations_journal('customer', store.data.customers[0].id)
+    first = window._journal_dialogs[-1]
+    window.open_operations_journal('customer', store.data.customers[1].id)
+    second = window._journal_dialogs[-1]
+    qt_app.processEvents()
+    assert not first.isVisible()
+    assert second.isVisible() and not second.isMinimized()
+    assert window._journal_dialogs == [second]
+    assert 'Второй тест' in [label.text() for label in second.findChildren(QLabel)]
+    second.close()
+    qt_app.processEvents()
+    assert not first.isVisible() and not window._journal_dialogs
+    window.close()
+
+
+@pytest.mark.parametrize('pages,kind', [
+    ([0, 1, 2, 3, 4], 'customer'),
+    ([0, 1, 2, 3, 4], 'supplier'),
+    ([2], 'supplier'),
+], ids=['full_customer', 'full_supplier', 'supplier_only'])
+def test_read_only_replaces_previous_journal(qt_app, store, pages, kind):
+    from oplata.access import Access, User
+    from oplata.app import MainWindow
+    people = [Counterparty(name='Один'), Counterparty(name='Два')]
+    if kind == 'customer':
+        store.data.customers = people
+    else:
+        store.data.suppliers = people
+    window = MainWindow(store, Access(User(id='readonly', name='Тест', pages=pages, can_edit=False)))
+    window.autosave_on_exit = False
+    window.show()
+    window.open_operations_journal(kind, people[0].id)
+    first = window._journal_dialogs[-1]
+    window.open_operations_journal(kind, people[1].id)
+    second = window._journal_dialogs[-1]
+    qt_app.processEvents()
+    assert not first.isVisible()
+    assert second.isVisible() and not second.isMinimized()
+    assert window._journal_dialogs == [second]
+    window.close()
