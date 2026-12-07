@@ -586,6 +586,7 @@ class MainWindow(QMainWindow):
             self.data_view.discard_changes()
         self.base_button.setText(BASE_TITLES[self.store.base_key])
         self._apply_base_style()
+        self.data_view._load_routing_rules()
         self.refresh_all_views()
 
     # ------------------------------------------- кнопки шапки (v0.40.0)
@@ -606,7 +607,13 @@ class MainWindow(QMainWindow):
     def _reload_current_base(self) -> None:
         """Перечитать файл активной базы и перерисовать экраны (v0.79.0)."""
 
-        self.store.data = self.store._load()  # noqa: SLF001 - тот же путь
+        if self.store._shared_routing:
+            if not self.store.reload():
+                QMessageBox.warning(self, "База недоступна", "Не удалось перечитать базу или общие правила.")
+                return
+        else:
+            self.store.data = self.store._load()  # noqa: SLF001
+        self.data_view._load_routing_rules()
         self.refresh_all_views()
 
     def _apply_base_data(self, loaded: AppData) -> None:
@@ -632,6 +639,8 @@ class MainWindow(QMainWindow):
             "imported_registry_rows",
             "routing_rules",
         ):
+            if name == "routing_rules" and self.store._shared_routing:
+                continue  # восстановление базы не заменяет общий файл правил
             setattr(current, name, getattr(loaded, name))
 
     def _registry_access_problem(self, pages: set[int]) -> str | None:
@@ -1487,7 +1496,7 @@ class MainWindow(QMainWindow):
                 marks[name] = mark
                 break
         order = list(BASE_FILES.values()) + [
-            "users.json", "column-widths.json", "state.json"
+            "users.json", "column-widths.json", "state.json", "routing-rules.json"
         ]
         self._data_signature = tuple(marks[key] for key in order if key in marks)
 
@@ -1564,6 +1573,7 @@ class MainWindow(QMainWindow):
                 30_000,
             )
             return False
+        self.data_view._load_routing_rules()
         # Пользователи и права — общий users.json (v0.87.0).
         self._reload_users(users)
         # Не стирать несохранённую настройку ширин из-за изменения базы:
@@ -1609,6 +1619,7 @@ class MainWindow(QMainWindow):
             "users.json",
             "column-widths.json",
             "state.json",
+            "routing-rules.json",
         ]
         marks: list[tuple] = []
         folder = data_dir()
@@ -1991,6 +2002,7 @@ class MainWindow(QMainWindow):
                 return
             self.base_button.setText(BASE_TITLES[self.store.base_key])
             self._apply_base_style()
+            self.data_view._load_routing_rules()
             self.refresh_all_views()
         # Реестр меняет только разрешённые вкладки и только при праве ввода.
         self.statement_button.setVisible(self.access.can_edit)

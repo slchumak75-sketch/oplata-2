@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -628,11 +629,10 @@ class StatementDialog(QDialog):
         button.setFixedWidth(26)
         button.setFixedHeight(height)
         button.setToolTip(
-            "Создать вид оплаты: УНП и наименование возьмём из строки "
-            "выписки"
+            "Создать карточку: УНП и наименование возьмём из строки выписки"
         )
         button.clicked.connect(
-            lambda _checked=False, r=row, i=row_index: self._create_payment(
+            lambda _checked=False, r=row, i=row_index: self._create_missing_card(
                 r, i
             )
         )
@@ -786,14 +786,7 @@ class StatementDialog(QDialog):
             return
         match = self.matches[row_index]
         commission = self.commissions[row_index]
-        needed = (
-            match.target == TARGET_NEW_PAYMENT
-            or commission.target == TARGET_NEW_PAYMENT
-            or (
-                match.target == TARGET_OTHER_PAYMENT
-                and not match.payment_name
-            )
-        )
+        needed = row_is_blocked(match, commission)
         button.setVisible(needed)
 
     def _target_combo(self, row: int) -> QComboBox | None:
@@ -821,6 +814,48 @@ class StatementDialog(QDialog):
             combo.setCurrentIndex(index)
         finally:
             combo.blockSignals(False)
+
+    def _create_missing_card(self, row: int, row_index: int) -> bool:
+        """Создать карточку для неразнесённой строки, не угадывая тип."""
+        match = self.matches[row_index]
+        commission = self.commissions[row_index]
+        if not row_is_blocked(match, Match("", "")) and commission.target == TARGET_NEW_PAYMENT:
+            return self._create_payment(row, row_index)
+        choice, accepted = QInputDialog.getItem(
+            self, "Новая карточка", "Куда направить платёж?",
+            ["Поставщик", "Покупатель", "Вид оплаты"], 0, False,
+        )
+        if not accepted:
+            return False
+        if choice == "Вид оплаты":
+            return self._create_payment(row, row_index)
+        if choice not in ("Поставщик", "Покупатель"):
+            return False
+        from .counterparty_card import CounterpartyCardDialog
+
+        kind = "supplier" if choice == "Поставщик" else "customer"
+        target = TARGET_SUPPLIERS if kind == "supplier" else TARGET_CUSTOMERS
+        source = self.statement.rows[row_index]
+        dialog = CounterpartyCardDialog(self.store, kind, parent=self, create_only=True)
+        dialog.name_edit.setText(source.name or "")
+        dialog.unp_edit.setText(source.unp or "")
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.saved_id:
+            return False
+        items = self.store.data.suppliers if kind == "supplier" else self.store.data.customers
+        person = next((item for item in items if item.id == dialog.saved_id), None)
+        if person is None or person.archived:
+            return False
+        match.target = target
+        match.counterparty_id = person.id
+        match.payment_name = ""
+        match.options = []
+        match.note = f"{choice}: {person.name}"
+        self._set_target_text(row, choice, target)
+        self._set_note_text(row, match)
+        self._sync_target_button(row, row_index)
+        self._refresh_planned()
+        self._refresh_cells()
+        return True
 
     # ------------------------------------------- карточка вида оплаты
     def _create_payment(self, row: int, row_index: int) -> bool:
@@ -880,12 +915,13 @@ class StatementDialog(QDialog):
         )
         self.store.save()
         match = self.matches[row_index]
-        if match.target == TARGET_NEW_PAYMENT:
+        if row_is_blocked(match, Match("", "")):
             match.target = TARGET_OTHER_PAYMENT
-        match.payment_name = name
-        match.counterparty_id = ""
-        match.note = f"Вид оплаты: {name}"
-        self._set_target_text(row, name, TARGET_OTHER_PAYMENT)
+            match.payment_name = name
+            match.counterparty_id = ""
+            match.options = []
+            match.note = f"Вид оплаты: {name}"
+            self._set_target_text(row, name, TARGET_OTHER_PAYMENT)
         # Комиссия банка по строке теперь тоже знает, куда писать.
         self.commissions[row_index] = classify_commission(
             self.statement.rows[row_index],
@@ -936,6 +972,15 @@ class StatementDialog(QDialog):
     def _distribute(self) -> bool:
         """Записать строки в базу; ``False`` — пользователь отменил."""
 
+        if not self.store.routing_is_current():
+            QMessageBox.warning(
+                self, "Общие правила изменились",
+                "Правила изменились или недоступны. Закройте выписку, "
+                "дождитесь синхронизации и откройте её заново. "
+                "Разнос не выполнен.",
+            )
+            return False
+
         # v0.65.0: «нет карточки» и «надо выбрать получателя» — разные
         # вещи, поэтому и говорим о них раздельно.
         waiting = [
@@ -982,8 +1027,8 @@ class StatementDialog(QDialog):
                 "Не хватает данных",
                 "Для этих строк в базе нет контрагента или вида оплаты "
                 f"с таким УНП:\n{names}\n\n"
-                "Создайте карточки в «Конфигурации» и нажмите «Обновить» "
-                "в окне выписки.\n\n"
+                "Создайте карточку кнопкой «＋» в строке выписки или "
+                "в «Конфигурации» и нажмите «Обновить».\n\n"
                 "Разнести остальные строки?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,

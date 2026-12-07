@@ -409,7 +409,13 @@ class DataView(QWidget):
     def _reload_file(self) -> None:
         """Перечитать файл данных (для ручной правки/восстановления копии)."""
 
-        self.store.data = self.store._load()  # noqa: SLF001 - тот же путь загрузки
+        if self.store._shared_routing:
+            if not self.store.reload():
+                QMessageBox.warning(self, "База недоступна", "Не удалось перечитать базу или общие правила.")
+                return
+        else:
+            self.store.data = self.store._load()  # noqa: SLF001
+        self._load_routing_rules()
         self._pending_overrides = dict(self.store.data.day_overrides)
         self.refresh()
         self._update_admin_stats("Файл перечитан")
@@ -646,6 +652,7 @@ class DataView(QWidget):
             "words": words_edit,
             "direction": direction_combo,
             "target": combo,
+            "original_rule": rule,
         }
         remove_btn.clicked.connect(lambda: self._remove_rule_row(entry))
         unp_edit.textChanged.connect(lambda: self._refill_targets(entry))
@@ -666,9 +673,20 @@ class DataView(QWidget):
                 direction_combo.setCurrentIndex(index)
         self._refill_targets(entry)
         if rule is not None:
-            index = combo.findData(self._rule_key(rule))
+            from ..statement_match import match_by_rule
+            resolved = match_by_rule(rule, self.store.data)
+            if resolved and resolved.target in (TARGET_CUSTOMERS, TARGET_SUPPLIERS):
+                lookup = f"{resolved.target}|{resolved.counterparty_id}"
+            else:
+                lookup = self._rule_key(rule)
+            index = combo.findData(lookup)
             if index >= 0:
                 combo.setCurrentIndex(index)
+            else:
+                # Отсутствующая карточка не должна незаметно заменяться
+                # первым пунктом при следующем сохранении правил.
+                combo.insertItem(0, "— карточка не найдена, выберите —", "")
+                combo.setCurrentIndex(0)
         return entry
 
     def _remove_rule_row(self, entry: dict) -> None:
@@ -773,6 +791,13 @@ class DataView(QWidget):
             unp = entry["unp"].text().strip()
             words = entry["words"].text().split()
             chosen = entry["target"].currentData() or ""
+            original = entry.get("original_rule")
+            if not chosen and original is not None:
+                if (unp == original.unp and words == original.words
+                        and entry["name"].text().strip() == original.name.strip()
+                        and (entry["direction"].currentData() or OUTGOING) == original.direction):
+                    rules.append(original)
+                    continue
             if not unp and not words and not chosen:
                 continue  # пустая строка: правило просто не заполняли
             if len(unp) != UNP_LENGTH:
@@ -807,8 +832,17 @@ class DataView(QWidget):
                 self, "Проверьте правила", "\n".join(problems)
             )
             return False
-        self.store.data.routing_rules = rules
-        self.store.save()
+        from ..routing_shared import RoutingUnavailableError, key
+        keys = [key(rule) for rule in rules]
+        if len(keys) != len(set(keys)):
+            QMessageBox.warning(self, "Проверьте правила", "Одинаковые правила нельзя сохранить дважды.")
+            return False
+        try:
+            self.store.save_routing_rules(rules)
+        except RoutingUnavailableError as error:
+            QMessageBox.warning(self, "Общие правила", str(error))
+            return False
+        self._load_routing_rules()
         self.routing_status_label.setText(f"Сохранено правил: {len(rules)}.")
         return True
 

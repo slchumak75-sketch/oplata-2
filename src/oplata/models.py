@@ -608,6 +608,9 @@ class AppData:
                     target=str(x.get("target", "") or ""),
                     counterparty_id=str(x.get("counterparty_id", "") or ""),
                     payment_name=str(x.get("payment_name", "") or ""),
+                    card_name=str(x.get("card_name", "") or ""),
+                    card_unp=str(x.get("card_unp", "") or ""),
+                    card_note=str(x.get("card_note", "") or ""),
                     # «Направление» появилось следом за первым выпуском
                     # панели: в файлах, где поля ещё нет, правило
                     # считаем правилом оплаты — так оно и работало до
@@ -1056,6 +1059,9 @@ class RoutingRule:
     counterparty_id: str = ""
     payment_name: str = ""
     direction: str = OUTGOING
+    card_name: str = ""
+    card_unp: str = ""
+    card_note: str = ""
 
     def label(self) -> str:
         """Ключевые слова правила одной строкой — для отчётов."""
