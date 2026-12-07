@@ -60,12 +60,15 @@ class CounterpartyCardDialog(QDialog):
         selected_id: str | None = None,
         on_open_operations: Callable[[str, str], None] | None = None,
         parent: QWidget | None = None,
+        *, create_only: bool = False,
     ) -> None:
         super().__init__(parent)
         assert kind in ("supplier", "customer")
         self.store = store
         self.kind = kind
         self.on_open_operations = on_open_operations
+        self.create_only = create_only
+        self.saved_id = ""
         self.changed = False  # были ли сохранения (главное окно перечитает списки)
 
         is_supplier = kind == "supplier"
@@ -202,6 +205,10 @@ class CounterpartyCardDialog(QDialog):
         root.addLayout(buttons)
 
         self._reload_combo(selected_id)
+        if create_only:
+            self.combo.hide()
+            self.delete_btn.hide()
+            operations_btn.hide()
 
     # --------------------------------------------------------------- данные
     def _items(self) -> list[Counterparty]:
@@ -338,6 +345,9 @@ class CounterpartyCardDialog(QDialog):
         self.store.save()
         self.changed = True
         self._reload_combo(item.id)
+        self.saved_id = item.id
+        if self.create_only:
+            self.accept()
 
     def _delete(self) -> None:
         item = self._current()

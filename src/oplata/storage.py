@@ -95,6 +95,8 @@ PROMOTE_FILES = (
     "users.json",
     "state.json",
     "column-widths.json",
+    "routing-rules.json",
+    "routing-rules.initialized",
 )
 
 
@@ -565,6 +567,8 @@ class DataStore:
         # v0.17.0: активная база запоминается между запусками; явный path
         # (тесты) важнее remembered-выбора.
         self.base_key = base_key or load_active_base()
+        self._shared_routing = path is None
+        self._routing_digest = None
         self.path = path or data_path_for(self.base_key)
         # Подписчики на сохранение (v0.15.0): «Сводка» должна
         # пересчитываться сразу после ввода, а не только при смене даты.
@@ -576,6 +580,74 @@ class DataStore:
             self.data: AppData = data
         else:
             self.data = self._load()
+        if self._shared_routing:
+            self._initialize_routing(require_existing)
+
+    def _initialize_routing(self, require_existing: bool) -> None:
+        from .routing_shared import FILE_NAME, RoutingUnavailableError, load, migrate
+        path = self.path.parent / FILE_NAME
+        marker = path.with_suffix(".initialized")
+        if not path.exists() and marker.exists():
+            raise DataUnavailableError("Файл общих правил отсутствует; проверьте синхронизацию и копии")
+        if not path.exists():
+            bases = {}
+            for key, name in BASE_FILES.items():
+                source = self.path.parent / name
+                if source == self.path:
+                    bases[key] = self.data
+                elif source.exists():
+                    bases[key] = read_existing_data(source)
+                    if bases[key] is None:
+                        raise DataUnavailableError("Не удалось прочитать базу для переноса правил")
+                elif require_existing:
+                    raise DataUnavailableError("Для переноса правил нужна доступная база МИР и общая база КОРЕЛИЧИ")
+                else:
+                    bases[key] = AppData()
+            from .routing_shared import save
+            rules = migrate(bases[BASE_MIR], bases[BASE_KORELICHI])
+            try:
+                save(path, rules, None)
+            except RoutingUnavailableError as exc:
+                if not path.exists():
+                    raise DataUnavailableError("Не удалось создать общие правила") from exc
+        try:
+            self.data.routing_rules, self._routing_digest = load(path)
+            try:
+                with marker.open("x", encoding="utf-8") as output:
+                    output.write("1\n")
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise DataUnavailableError("Не удалось защитить общие правила от потери") from exc
+        except RoutingUnavailableError as exc:
+            raise DataUnavailableError(str(exc)) from exc
+
+    def save_routing_rules(self, rules) -> None:
+        from .routing_shared import FILE_NAME, portable, save
+        if not self._shared_routing:
+            self.data.routing_rules = rules
+            self.save()
+            return
+        rules = [portable(rule, self.data) for rule in rules]
+        self._routing_digest = save(self.path.parent / FILE_NAME, rules, self._routing_digest)
+        self.data.routing_rules = rules
+        for callback in list(self.on_saved):
+            callback()
+
+    def routing_is_current(self) -> bool:
+        if not self._shared_routing:
+            return True
+        from .routing_shared import FILE_NAME, RoutingUnavailableError, load
+        try:
+            return load(self.path.parent / FILE_NAME)[1] == self._routing_digest
+        except RoutingUnavailableError:
+            return False
+
+    def _read_shared_routing(self, data):
+        from .routing_shared import FILE_NAME, load
+        rules, digest = load(self.path.parent / FILE_NAME)
+        data.routing_rules = rules
+        return digest
 
     def switch_base(self, base_key: str) -> bool:
         """Переключить активную базу, не перезаписывая прежний файл.
@@ -590,6 +662,12 @@ class DataStore:
         if base_key == self.base_key:
             return True
         new_path = data_path_for(base_key)
+        if self._shared_routing:
+            from .routing_shared import FILE_NAME, RoutingUnavailableError, load
+            try:
+                new_rules, new_digest = load(self.path.parent / FILE_NAME)
+            except RoutingUnavailableError:
+                return False
         if shared_dir_candidate():
             # В общей папке отсутствие файла может быть задержкой Диска.
             # Не создаём вместо него демо и не переключаемся на неё.
@@ -603,6 +681,9 @@ class DataStore:
             self.base_key = base_key
             self.path = new_path
             self.data = self._load()
+        if self._shared_routing:
+            self.data.routing_rules = new_rules
+            self._routing_digest = new_digest
         save_active_base(base_key)
         # «Сводка» и прочие подписчики пересчитываются по новой базе.
         for callback in list(self.on_saved):
@@ -658,6 +739,13 @@ class DataStore:
         data = read_existing_data(self.path)
         if data is None:
             return False
+        if self._shared_routing:
+            from .routing_shared import RoutingUnavailableError
+            try:
+                digest = self._read_shared_routing(data)
+            except RoutingUnavailableError:
+                return False
+            self._routing_digest = digest
         self.data = data
         for callback in list(self.on_saved):
             callback()

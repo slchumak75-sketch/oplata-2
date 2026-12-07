@@ -12456,3 +12456,92 @@ def test_read_only_replaces_previous_journal(qt_app, store, pages, kind):
     assert second.isVisible() and not second.isMinimized()
     assert window._journal_dialogs == [second]
     window.close()
+
+
+def test_statement_create_counterparty_from_missing_row(qt_app, store, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QInputDialog
+    from oplata.dialogs.counterparty_card import CounterpartyCardDialog
+    from oplata.dialogs.statement_dialog import StatementDialog
+    from oplata.statement import Statement, StatementRow
+    from oplata.statement_match import TARGET_SUPPLIERS, row_is_blocked
+
+    statement = Statement(rows=[StatementRow(
+        date="05.11.2026", unp="123456789", name="Тестовый поставщик",
+        outgoing=Decimal("42.00"),
+    )])
+    dialog = StatementDialog(statement, "test.pdf", store=store)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a: ("Поставщик", True))
+
+    def save_card(card):
+        assert card.name_edit.text() == "Тестовый поставщик"
+        assert card.unp_edit.text() == "123456789"
+        card._save_and_close()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(CounterpartyCardDialog, "exec", save_card)
+    assert dialog._create_missing_card(0, 0)
+    match = dialog.matches[0]
+    assert match.target == TARGET_SUPPLIERS
+    assert match.counterparty_id == store.data.suppliers[-1].id
+    assert not row_is_blocked(match, dialog.commissions[0])
+    dialog.close()
+
+
+def test_statement_cancel_create_card_leaves_row_untouched(qt_app, store, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog
+    from oplata.dialogs.statement_dialog import StatementDialog
+    from oplata.statement import Statement, StatementRow
+    statement = Statement(rows=[StatementRow(
+        date="05.11.2026", unp="123456789", name="Тест", outgoing=Decimal("42.00"),
+    )])
+    dialog = StatementDialog(statement, "test.pdf", store=store)
+    before = (dialog.matches[0].target, dialog.matches[0].counterparty_id)
+    count = len(store.data.suppliers)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a: ("", False))
+    assert not dialog._create_missing_card(0, 0)
+    assert (dialog.matches[0].target, dialog.matches[0].counterparty_id) == before
+    assert len(store.data.suppliers) == count
+    dialog.close()
+
+
+def test_statement_create_customer_from_missing_row(qt_app, store, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QInputDialog
+    from oplata.dialogs.counterparty_card import CounterpartyCardDialog
+    from oplata.dialogs.statement_dialog import StatementDialog
+    from oplata.statement import Statement, StatementRow
+    from oplata.statement_match import TARGET_CUSTOMERS
+
+    statement = Statement(rows=[StatementRow(
+        date="05.11.2026", unp="123456789", name="Тестовый покупатель",
+        incoming=Decimal("25.00"),
+    )])
+    dialog = StatementDialog(statement, "test.pdf", store=store)
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *a: ("Покупатель", True))
+    def save_card(card):
+        card._save_and_close()
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(CounterpartyCardDialog, "exec", save_card)
+    assert dialog._create_missing_card(0, 0)
+    assert dialog.matches[0].target == TARGET_CUSTOMERS
+    assert dialog.matches[0].counterparty_id == store.data.customers[-1].id
+    dialog.close()
+
+
+def test_routing_panel_missing_card_does_not_select_another(qt_app, store, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from oplata.models import Counterparty, RoutingRule
+    from oplata.views.data_view import DataView
+
+    store.data.suppliers.append(Counterparty(name="Другой", unp="123456789"))
+    store.data.routing_rules = [RoutingRule(
+        unp="123456789", words=["договор"], target="suppliers",
+        counterparty_id="missing",
+    )]
+    view = DataView(store)
+    row = view._rule_rows[0]
+    assert row["target"].currentData() == ""
+    assert "не найдена" in row["target"].currentText()
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+    assert view.save_routing_rules()
+    assert store.data.routing_rules[0].counterparty_id == "missing"
+    view.close()

@@ -439,19 +439,19 @@ def match_by_rule(rule, data: AppData) -> Match | None:
     """Назначение по правилу (v0.69.0).
 
     ``None`` — карточки, которую правило называет, в базе больше нет
-    (её удалили или переименовали). Тогда строка разносится по обычным
-    правилам: молча терять сумму нельзя, но и писать «по правилу»,
-    которого не существует, тоже.
+    (её удалили или переименовали). Строка должна оставаться
+    неразнесённой до явного выбора пользователя.
     """
 
     if rule.target == TARGET_OTHER_PAYMENT:
         name = rule.payment_name
         if not name:
             return None
-        payment = next(
-            (item for item in data.other_payments if item.name == name), None
-        )
-        if payment is None:
+        payments = [item for item in data.other_payments
+                    if item.name == name and item.direction == OUTGOING]
+        if rule.card_unp and any(item.unp.strip() != rule.card_unp.strip() for item in payments):
+            return None
+        if not payments:
             return None
         return Match(
             TARGET_OTHER_PAYMENT,
@@ -469,9 +469,16 @@ def match_by_rule(rule, data: AppData) -> Match | None:
             if rule.target == TARGET_SUPPLIERS
             else data.customers
         )
-        person = next(
-            (item for item in items if item.id == rule.counterparty_id), None
-        )
+        if rule.card_name:
+            candidates = [item for item in items
+                          if item.name.strip().casefold() == rule.card_name.strip().casefold()
+                          and item.unp.strip() == rule.card_unp.strip()
+                          and item.note.strip().casefold() == rule.card_note.strip().casefold()
+                          and not item.archived]
+            person = candidates[0] if len(candidates) == 1 else None
+        else:
+            person = next((item for item in items if rule.counterparty_id
+                           and item.id == rule.counterparty_id), None)
         if person is None:
             return None
         who = (
@@ -504,8 +511,11 @@ def classify(row: StatementRow, data: AppData, bank_unp: str = "") -> Match:
     # правило для комиссии утащило бы за собой всю выручку.
     if not row.is_incoming:
         if rule := find_rule(row, data):
-            if match := match_by_rule(rule, data):
-                return match
+            return match_by_rule(rule, data) or Match(
+                TARGET_NEW_PAYMENT,
+                f"Правило «{rule.label()}»: карточка не найдена в этой базе; "
+                "выберите или создайте её вручную",
+            )
 
     if row.is_incoming:
         if row.is_cards:
@@ -513,8 +523,11 @@ def classify(row: StatementRow, data: AppData, bank_unp: str = "") -> Match:
         if row.is_cash:
             return Match(TARGET_CASH, "Поступление наличными")
         if rule := find_rule(row, data):
-            if match := match_by_rule(rule, data):
-                return match
+            return match_by_rule(rule, data) or Match(
+                TARGET_NEW_PAYMENT,
+                f"Правило «{rule.label()}»: карточка не найдена в этой базе; "
+                "выберите или создайте её вручную",
+            )
         customers = find_all_by_unp(data.customers, row.unp)
         if len(customers) > 1:
             # v0.61.0: УНП подходит несколько покупателей — угадывать
@@ -629,10 +642,13 @@ def classify_commission(
         # из-за какой суммы строка стоит. Говорим прямо: сколько комиссии
         # и по какому УНП ищем вид оплаты.
         where = f"УНП {row.unp}" if row.unp else "УНП в строке не указан"
-        match.note = (
-            f"Комиссия {fmt_amount(row.commission)}: "
-            f"нужен вид оплаты ({where})"
-        )
+        if match.note.startswith("Правило «"):
+            match.note = f"Комиссия {fmt_amount(row.commission)}: {match.note}"
+        else:
+            match.note = (
+                f"Комиссия {fmt_amount(row.commission)}: "
+                f"нужен вид оплаты ({where})"
+            )
         return match
     if match.target:
         match.note = f"Комиссия банка: {match.payment_name or match.note}"
